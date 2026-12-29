@@ -81,6 +81,9 @@ pub struct Lobby {
     pub selected: usize,
     pub top: Vec<LeaderEntry>,
     pub you: Option<LeaderEntry>,
+    /// Кто подключён (список может быть неполным) и сколько всего.
+    pub online: Vec<OnlinePlayer>,
+    pub online_total: usize,
     pub create: Option<NewRoom>,
     pub maps: Vec<MapInfo>,
     /// Полученные превью и время запросов.
@@ -502,6 +505,11 @@ impl App {
                 }
                 self.lobby.selected = self.lobby.selected.min(r.len().saturating_sub(1));
                 self.lobby.rooms = r;
+            }
+            ServerMsg::Online { mut players, total } => {
+                players.iter_mut().for_each(|p| p.name = clean_text(&p.name, MAX_NAME));
+                self.lobby.online_total = players.len().max(total as usize);
+                self.lobby.online = players;
             }
             ServerMsg::Preview { of, mut map } => {
                 if !map.tiles.is_empty() && map.tiles.len() == map.w as usize * map.h as usize {

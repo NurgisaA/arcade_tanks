@@ -271,7 +271,17 @@ fn lobby(f: &mut Frame, app: &App) {
     let mut state = TableState::default().with_selected(Some(lobby.selected));
     f.render_stateful_widget(table, rooms_area, &mut state);
 
-    chat_box(f, chat_area, &app.chat, "Чат лобби");
+    if chat_area.width >= 60 {
+        // Самое длинное имя, пробел и самое длинное название комнаты.
+        let width = (chat_area.width / 2).min((MAX_NAME + 1 + MAX_ROOM_NAME + 2) as u16);
+        let [chat_area, online_area] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(width)]).areas(chat_area);
+        chat_box(f, chat_area, &app.chat, "Чат лобби");
+        online(f, online_area, app);
+    } else {
+        // Для списка тесно: хватит и числа.
+        chat_box(f, chat_area, &app.chat, &format!("Чат лобби · онлайн: {}", lobby.online_total));
+    }
     // Превью карты выбранной комнаты — под таблицей лидеров.
     let room = lobby.rooms.get(lobby.selected);
     let max = (right.height * 9 / 20).max(8) - 2;
@@ -343,6 +353,41 @@ fn lobby(f: &mut Frame, app: &App) {
             }
         }
     }
+}
+
+/// Кто подключён к серверу и где он сейчас.
+fn online(f: &mut Frame, area: Rect, app: &App) {
+    let lobby = &app.lobby;
+    let title = format!("Игроки онлайн: {}", lobby.online_total);
+    let block = panel(&title, GREEN);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let height = inner.height as usize;
+    let fits = if lobby.online_total > height { height.saturating_sub(1) } else { height };
+    let shown = fits.min(lobby.online.len());
+    let mut rows: Vec<Row> = (lobby.online[..shown].iter())
+        .map(|p| {
+            let me = p.name == app.name;
+            let name = paint(p.name.clone(), if me { GREEN } else { TEXT });
+            let place = match p.room {
+                None => Line::from(paint("в лобби", DIM)),
+                Some(id) => match lobby.rooms.iter().find(|r| r.id == id) {
+                    // Общие комнаты называются одинаково, отличает их режим.
+                    Some(r) => Line::from(vec![
+                        paint(format!("{} ", r.name), TEXT),
+                        paint(r.mode.title(), mode_color(r.mode)),
+                    ]),
+                    None => Line::from(paint(format!("комната {id}"), DIM)),
+                },
+            };
+            Row::new([Line::from(if me { name.bold() } else { name }), place])
+        })
+        .collect();
+    if lobby.online_total > shown {
+        rows.push(Row::new([paint(format!("и ещё {}", lobby.online_total - shown), DIM)]));
+    }
+    let widths = [Constraint::Length(MAX_NAME as u16), Constraint::Min(0)];
+    f.render_widget(Table::new(rows, widths), inner);
 }
 
 fn leaderboard(f: &mut Frame, area: Rect, app: &App) {

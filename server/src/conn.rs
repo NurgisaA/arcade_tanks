@@ -165,7 +165,7 @@ struct Session {
 
 impl Session {
     fn new(hub: Arc<Hub>, peer: Peer) -> Self {
-        hub.lobby.lock().unwrap().insert(peer.id, peer.clone());
+        hub.move_to(&peer, None);
         Self {
             hub,
             peer,
@@ -235,7 +235,7 @@ impl Session {
 
     async fn join(&mut self, id: u32) {
         self.leave_room().await;
-        self.hub.lobby.lock().unwrap().insert(self.peer.id, self.peer.clone());
+        self.hub.move_to(&self.peer, None);
         let Some(tx) = self.hub.room_tx(id) else {
             return self.notice("Комната уже закрыта");
         };
@@ -243,7 +243,7 @@ impl Session {
         let _ = tx.send(Cmd::Join { peer: self.peer.clone(), class: self.class, reply }).await;
         match answer.await {
             Ok(Ok(())) => {
-                self.hub.lobby.lock().unwrap().remove(&self.peer.id);
+                self.hub.move_to(&self.peer, Some(id));
                 self.room = Some(tx);
             }
             Ok(Err(text)) => self.notice(&text),
@@ -256,7 +256,10 @@ impl Session {
         match msg {
             ClientMsg::Hello { .. } => {}
             ClientMsg::Ping(n) => self.peer.send(&ServerMsg::Pong(n)),
-            ClientMsg::ListRooms => self.peer.send(&ServerMsg::Rooms(self.hub.room_list())),
+            ClientMsg::ListRooms => {
+                self.peer.send(&ServerMsg::Rooms(self.hub.room_list()));
+                self.peer.send(&self.hub.online_list(&self.peer.name));
+            }
             ClientMsg::ListMaps => {
                 let maps = self.hub.maps.read().unwrap().iter().map(MapData::info).collect();
                 self.peer.send(&ServerMsg::Maps(maps));
@@ -298,7 +301,7 @@ impl Session {
             }
             ClientMsg::LeaveRoom => {
                 self.leave_room().await;
-                self.hub.lobby.lock().unwrap().insert(id, self.peer.clone());
+                self.hub.move_to(&self.peer, None);
                 self.peer.send(&ServerMsg::LeftRoom);
             }
             ClientMsg::Input { seq, dir, fire } => self.to_room(Cmd::Input { id, seq, dir, fire }).await,

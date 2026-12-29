@@ -65,8 +65,9 @@ pub struct Hub {
     pub store: Store,
     pub maps: MapPool,
     pub rooms: Mutex<BTreeMap<u32, RoomHandle>>,
-    pub lobby: Mutex<HashMap<u32, Peer>>,
-    sessions: Mutex<HashMap<String, Peer>>,
+    lobby: Mutex<HashMap<u32, Peer>>,
+    /// Подключённые игроки и номера их комнат.
+    sessions: Mutex<HashMap<String, (Peer, Option<u32>)>>,
     per_ip: Mutex<HashMap<IpAddr, usize>>,
     registrations: Mutex<HashMap<IpAddr, Vec<Instant>>>,
     ids: AtomicU32,
@@ -131,7 +132,8 @@ impl Hub {
 
     /// Новый вход под тем же именем вытесняет старое соединение.
     pub fn session_open(&self, peer: &Peer) {
-        if let Some(old) = self.sessions.lock().unwrap().insert(key(&peer.name), peer.clone()) {
+        let new = (peer.clone(), None);
+        if let Some((old, _)) = self.sessions.lock().unwrap().insert(key(&peer.name), new) {
             old.send(&ServerMsg::Fatal("Вход выполнен с другого устройства".into()));
             old.kick.notify_one();
         }
@@ -140,9 +142,39 @@ impl Hub {
     pub fn session_close(&self, peer: &Peer) {
         self.lobby.lock().unwrap().remove(&peer.id);
         let mut s = self.sessions.lock().unwrap();
-        if s.get(&key(&peer.name)).is_some_and(|p| p.id == peer.id) {
+        if s.get(&key(&peer.name)).is_some_and(|(p, _)| p.id == peer.id) {
             s.remove(&key(&peer.name));
         }
+    }
+
+    /// Игрок теперь в комнате, а если её нет — в лобби.
+    pub fn move_to(&self, peer: &Peer, room: Option<u32>) {
+        // Блокировки берём по очереди, а не вместе.
+        {
+            let mut lobby = self.lobby.lock().unwrap();
+            if room.is_some() {
+                lobby.remove(&peer.id);
+            } else {
+                lobby.insert(peer.id, peer.clone());
+            }
+        }
+        // Вытесненное соединение не должно менять место нового.
+        if let Some((p, place)) = self.sessions.lock().unwrap().get_mut(&key(&peer.name)) {
+            if p.id == peer.id {
+                *place = room;
+            }
+        }
+    }
+
+    /// Кто подключён, для игрока `me`: он сам первым, остальные по алфавиту.
+    pub fn online_list(&self, me: &str) -> ServerMsg {
+        let me = key(me);
+        let mut all: Vec<_> = (self.sessions.lock().unwrap().iter())
+            .map(|(k, (p, room))| (*k != me, k.clone(), OnlinePlayer { name: p.name.clone(), room: *room }))
+            .collect();
+        all.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let total = all.len() as u32;
+        ServerMsg::Online { players: all.into_iter().take(MAX_ONLINE).map(|p| p.2).collect(), total }
     }
 
     pub fn online(&self) -> usize {
@@ -217,5 +249,30 @@ impl Hub {
         let id = self.next_id();
         rooms.insert(id, room::start(self.clone(), id, setup));
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn online_list_is_limited_and_keeps_places() {
+        let store = Store::open("нет такого файла".into()).unwrap();
+        let hub = Hub::new("x".into(), ServerKey::generate().unwrap(), 200, store);
+        let peer = |id: u32| {
+            let name = format!("Игрок{id:03}");
+            Peer { id, name, tx: mpsc::channel(4).0, kick: Arc::default() }
+        };
+        (0..200).for_each(|id| hub.session_open(&peer(id)));
+        hub.move_to(&peer(199), Some(7));
+        // То же имя с другого соединения: старое уже ничего не меняет.
+        hub.move_to(&Peer { id: 999, ..peer(199) }, None);
+        let msg = hub.online_list("игрок199");
+        assert!(pack(&msg).len() < 4096);
+        let ServerMsg::Online { players, total } = msg else { panic!() };
+        assert_eq!((players.len(), total), (MAX_ONLINE, 200));
+        assert_eq!(players[0], OnlinePlayer { name: "Игрок199".into(), room: Some(7) });
+        assert_eq!(players[1], OnlinePlayer { name: "Игрок000".into(), room: None });
     }
 }

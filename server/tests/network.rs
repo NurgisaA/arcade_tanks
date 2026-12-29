@@ -76,6 +76,25 @@ impl Client {
             _ => None,
         })
     }
+    /// Ждёт, пока список подключённых не станет таким: имена и комнаты.
+    fn sees(&mut self, want: &[(&str, Option<u32>)]) {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.send(ClientMsg::ListRooms);
+            let got = self.until(|m| match m {
+                ServerMsg::Online { players, total } => {
+                    assert_eq!(players.len(), total as usize);
+                    Some(players)
+                }
+                _ => None,
+            });
+            if got.iter().map(|p| (p.name.as_str(), p.room)).eq(want.iter().copied()) {
+                return;
+            }
+            assert!(Instant::now() < end, "ждали {want:?}, пришло {got:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     fn enter(&mut self, mode: Mode) {
         let id = self.room(mode);
         self.send(ClientMsg::JoinRoom(id));
@@ -103,6 +122,29 @@ fn name_is_protected_by_token() {
     }
     assert!(matches!(Client::hello(addr, "Алиса", Some(token)).1, ServerMsg::Welcome { token: None, .. }));
     assert!(matches!(Client::hello(addr, "a\x1b[2J", None).1, ServerMsg::Fatal(_)));
+}
+
+/// Список подключённых: кто где, без ушедших и пропавших.
+#[test]
+fn lobby_shows_who_is_online() {
+    let addr = start("online");
+    let mut a = Client::login(addr, "Алиса");
+    let mut b = Client::login(addr, "Борис");
+    // Сам игрок всегда первый.
+    b.sees(&[("Борис", None), ("Алиса", None)]);
+    a.sees(&[("Алиса", None), ("Борис", None)]);
+
+    let room = b.room(Mode::Ffa);
+    b.enter(Mode::Ffa);
+    a.sees(&[("Алиса", None), ("Борис", Some(room))]);
+    b.send(ClientMsg::LeaveRoom);
+    a.sees(&[("Алиса", None), ("Борис", None)]);
+
+    // Место в комнате ждёт пропавшего, но подключённым он не считается.
+    b.enter(Mode::Ffa);
+    a.sees(&[("Алиса", None), ("Борис", Some(room))]);
+    drop(b);
+    a.sees(&[("Алиса", None)]);
 }
 
 #[test]

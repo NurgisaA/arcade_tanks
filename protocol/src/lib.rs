@@ -29,6 +29,8 @@ pub const MIN_NAME: usize = 2;
 pub const MAX_NAME: usize = 12;
 pub const MAX_ROOM_NAME: usize = 20;
 pub const MAX_FILL: u8 = 14;
+/// Сколько игроков сервер перечисляет в списке подключённых.
+pub const MAX_ONLINE: usize = 50;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dir {
@@ -427,6 +429,13 @@ pub struct RoomInfo {
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct OnlinePlayer {
+    pub name: String,
+    /// Номер комнаты; `None` — в лобби.
+    pub room: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct LeaderEntry {
     pub rank: u32,
     pub name: String,
@@ -760,6 +769,12 @@ pub enum ServerMsg {
         data: Vec<u8>,
     },
     Pong(u32),
+    /// Кто подключён: приходит вслед за `Rooms`. В списке не больше
+    /// `MAX_ONLINE` имён, первым — сам получатель; `total` — сколько всего.
+    Online {
+        players: Vec<OnlinePlayer>,
+        total: u32,
+    },
 }
 
 /// Сколько байт записи помещается в одно сообщение.
