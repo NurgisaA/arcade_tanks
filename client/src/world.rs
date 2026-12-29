@@ -1,0 +1,758 @@
+//! Отрисовка поля боя полублоками: один символ терминала — два «пикселя».
+//!
+//! Масштабов два: «ближе» — клетка 5×5 пикселей, как в мире игры, «дальше» —
+//! 3×3. Функции рисования работают в экранных пикселях выбранного масштаба.
+//!
+//! В дальнем масштабе целый пиксель — слишком грубый шаг: картинка дёргалась бы
+//! 11 раз в секунду. Поэтому там сдвиг считается четвертями пикселя, а цвета
+//! соседних пикселей смешиваются по площади (`Canvas::shifted`, `soft`).
+
+use crate::app::Match;
+use crate::{points, preview};
+use protocol::*;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style, Stylize};
+use std::time::Duration;
+
+pub type Rgb = [u8; 3];
+
+pub const RED: Rgb = [240, 80, 80];
+pub const BLUE: Rgb = [80, 150, 255];
+const MINE: Rgb = [90, 220, 110];
+/// Сторона клетки на экране в дальнем масштабе.
+const FAR: i32 = 3;
+/// На сколько долей делится пиксель при плавном сдвиге.
+const FINE_STEPS: i32 = 4;
+const VOID: Rgb = [8, 8, 14];
+const FOES: [Rgb; 8] = [
+    [240, 90, 80],
+    [255, 160, 60],
+    [190, 110, 250],
+    [70, 190, 240],
+    [250, 110, 180],
+    [220, 210, 80],
+    [90, 130, 250],
+    [60, 200, 180],
+];
+
+pub fn color(c: Rgb) -> Color {
+    Color::Rgb(c[0], c[1], c[2])
+}
+
+pub(crate) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t) as u8)
+}
+
+fn shade(c: Rgb, k: f32) -> Rgb {
+    c.map(|v| (v as f32 * k).min(255.0) as u8)
+}
+
+/// Цвет участника; в командных режимах — цвет команды.
+pub fn player_color(id: u32, team: Team, me: u32) -> Rgb {
+    match team {
+        Team::Red => RED,
+        Team::Blue => BLUE,
+        Team::Solo if id == me => MINE,
+        Team::Solo => FOES[id as usize % FOES.len()],
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Canvas {
+    w: i32,
+    h: i32,
+    /// Сторона клетки (и танка) в пикселях экрана.
+    pub(crate) ts: i32,
+    /// Координаты левого верхнего пикселя.
+    ox: i32,
+    oy: i32,
+    px: Vec<Rgb>,
+}
+
+impl Canvas {
+    /// Мировая координата в экранном масштабе.
+    fn sc(&self, v: i16) -> i32 {
+        (v as i32 * self.ts).div_euclid(TILE)
+    }
+    fn at(&mut self, x: i32, y: i32) -> Option<&mut Rgb> {
+        let (x, y) = (x - self.ox, y - self.oy);
+        ((0..self.w).contains(&x) && (0..self.h).contains(&y))
+            .then(|| &mut self.px[(y * self.w + x) as usize])
+    }
+    fn set(&mut self, x: i32, y: i32, c: Rgb) {
+        if let Some(p) = self.at(x, y) {
+            *p = c;
+        }
+    }
+    pub(crate) fn blend(&mut self, x: i32, y: i32, c: Rgb, t: f32) {
+        if let Some(p) = self.at(x, y) {
+            *p = mix(*p, c, t);
+        }
+    }
+
+    /// Холст на пиксель меньше, сдвинутый на долю пикселя `f` (в 1/FINE_STEPS).
+    fn shifted(&self, f: (i32, i32)) -> Canvas {
+        let (w, h) = (self.w - 1, self.h - 1);
+        let mut out = Vec::with_capacity((w * h) as usize);
+        let k = weights(f);
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * self.w + x) as usize;
+                let row = self.w as usize;
+                out.push(weigh([self.px[i], self.px[i + 1], self.px[i + row], self.px[i + row + 1]], k));
+            }
+        }
+        Canvas { w, h, px: out, ..*self }
+    }
+}
+
+/// Оставляет от сдвига короткий переход: четверти притягиваются к целому
+/// пикселю, смешивается только половина. Три четверти пути картинка чёткая.
+fn settle(q: i32) -> i32 {
+    match q.rem_euclid(FINE_STEPS) {
+        1 => q - 1,
+        3 => q + 1,
+        _ => q,
+    }
+}
+
+/// Ближайший целый пиксель — для всего, что стоит на месте.
+fn to_whole(q: i32) -> i32 {
+    (q + FINE_STEPS / 2).div_euclid(FINE_STEPS) * FINE_STEPS
+}
+
+/// Огрубляет цвет до шага 4. На глаз это не видно, зато почти одинаковые клетки
+/// становятся равными, и терминалу уходит заметно меньше данных.
+fn coarse(c: Rgb) -> Rgb {
+    c.map(|v| v.saturating_add(2) & !3)
+}
+
+/// Доли площади четырёх соседних пикселей: текущий, правый, нижний, угловой.
+fn weights((fx, fy): (i32, i32)) -> [i32; 4] {
+    let (gx, gy) = (FINE_STEPS - fx, FINE_STEPS - fy);
+    [gx * gy, fx * gy, gx * fy, fx * fy]
+}
+
+fn weigh(px: [Rgb; 4], k: [i32; 4]) -> Rgb {
+    let total = FINE_STEPS * FINE_STEPS;
+    std::array::from_fn(|c| {
+        let sum: i32 = px.iter().zip(k).map(|(p, k)| p[c] as i32 * k).sum();
+        ((sum + total / 2) / total) as u8
+    })
+}
+
+/// Перевод мировых координат в экранные доли пикселя.
+#[derive(Clone, Copy)]
+struct Scale {
+    ts: i32,
+    /// Плавный сдвиг включён; иначе всё округляется до целых пикселей.
+    smooth: bool,
+}
+
+impl Scale {
+    /// Левый верхний угол предмета.
+    fn corner(self, v: f32) -> i32 {
+        let px = v * self.ts as f32 / TILE as f32 + 0.001;
+        if self.smooth {
+            (px * FINE_STEPS as f32).round() as i32
+        } else {
+            px.floor() as i32 * FINE_STEPS
+        }
+    }
+    /// Центр мирового пикселя.
+    fn center(self, v: f32) -> i32 {
+        if self.smooth {
+            let px = (v + 0.5) * self.ts as f32 / TILE as f32 - 0.5;
+            (px * FINE_STEPS as f32).round() as i32
+        } else {
+            self.corner(v)
+        }
+    }
+}
+
+fn hash(x: i32, y: i32) -> u32 {
+    let h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
+    (h ^ (h >> 13)).wrapping_mul(1_274_126_177) >> 16
+}
+
+fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
+    let (lx, ly) = (x % ts, y % ts);
+    let far = ts == FAR;
+    let n = hash(x, y);
+    match t {
+        Tile::Floor => {
+            let base = if (x / ts + y / ts) % 2 == 0 { [30, 30, 38] } else { [34, 34, 43] };
+            if n % 23 == 0 {
+                [44, 44, 54]
+            } else {
+                base
+            }
+        }
+        Tile::Brick | Tile::CrackedBrick => {
+            let mortar = if far {
+                (lx, ly) == (1, 2) || (lx, ly) == (2, 0)
+            } else {
+                ly == 2 || (if ly < 2 { lx == 2 } else { lx == 4 })
+            };
+            if t == Tile::CrackedBrick && n % 5 < 2 {
+                [40, 32, 32]
+            } else if mortar {
+                [112, 46, 36]
+            } else {
+                shade([196, 98, 56], 0.9 + (n % 5) as f32 * 0.05)
+            }
+        }
+        Tile::Steel => match (lx, ly) {
+            (0, _) | (_, 0) => [200, 208, 220],
+            (a, b) if a == ts - 1 || b == ts - 1 => [88, 96, 110],
+            (2, 2) => [220, 228, 240],
+            _ => [146, 154, 170],
+        },
+        Tile::Water => {
+            let wave = (x + 2 * y + (tick / 10) as i32) % 9;
+            match wave {
+                0 => [120, 190, 240],
+                1 | 2 => [50, 120, 210],
+                _ => [34, 88, 176],
+            }
+        }
+        // Издали листва чуть ровнее, чтобы не рябила на ходу.
+        Tile::Bush if far => match n % 6 {
+            0 => [40, 98, 44],
+            1 | 2 => [62, 142, 60],
+            3 => [82, 164, 70],
+            _ => [48, 118, 50],
+        },
+        Tile::Bush => match n % 6 {
+            0 => [36, 88, 40],
+            1 | 2 => [66, 150, 62],
+            3 => [96, 184, 76],
+            _ => [48, 118, 50],
+        },
+    }
+}
+
+/// Спрайты «вверх»: 1 — гусеница, 2 — корпус, 3 — башня и ствол.
+/// Штурмовик двуствольный, у снайпера узкий нос и длинный ствол.
+const SPRITES: [[[u8; 5]; 5]; 3] = [
+    [[1, 3, 0, 3, 1], [1, 3, 2, 3, 1], [1, 3, 3, 3, 1], [1, 2, 3, 2, 1], [1, 2, 2, 2, 1]],
+    [[1, 0, 3, 0, 1], [1, 2, 3, 2, 1], [1, 3, 3, 3, 1], [1, 3, 3, 3, 1], [1, 2, 2, 2, 1]],
+    [[0, 0, 3, 0, 0], [1, 0, 3, 0, 1], [1, 2, 3, 2, 1], [1, 3, 3, 3, 1], [1, 2, 2, 2, 1]],
+];
+
+/// То же для дальнего масштаба.
+const FAR_SPRITES: [[[u8; 3]; 3]; 3] =
+    [[[3, 1, 3], [2, 3, 2], [2, 2, 2]], [[1, 3, 1], [2, 3, 2], [2, 2, 2]], [[0, 3, 0], [2, 3, 2], [1, 2, 1]]];
+
+fn sprite(class: Class, dir: Dir, x: i32, y: i32, ts: i32) -> u8 {
+    let n = ts - 1;
+    let (sx, sy) = match dir {
+        Dir::Up => (x, y),
+        Dir::Down => (n - x, n - y),
+        Dir::Left => (y, x),
+        Dir::Right => (y, n - x),
+    };
+    if ts == FAR {
+        FAR_SPRITES[class as usize][sy as usize][sx as usize]
+    } else {
+        SPRITES[class as usize][sy as usize][sx as usize]
+    }
+}
+
+/// `track` — путь вдоль хода: по нему бегут траки гусениц.
+fn draw_tank(c: &mut Canvas, t: &TankView, (x0, y0): (i32, i32), track: i32, me: u32, tick: u32) {
+    let ts = c.ts;
+    let mut body = player_color(t.id, t.team, me);
+    if t.protected && tick / 4 % 2 == 0 {
+        body = mix(body, [255; 3], 0.55);
+    }
+    let turret = if t.id == me { [255, 236, 130] } else { mix(body, [255; 3], 0.45) };
+    let solid = if t.ghost { 0.4 } else { 1.0 };
+    for y in 0..ts {
+        for x in 0..ts {
+            let col = match sprite(t.class, t.dir, x, y, ts) {
+                1 => {
+                    let along = track + if matches!(t.dir, Dir::Up | Dir::Down) { y } else { x };
+                    shade(body, if along % 2 == 0 { 0.35 } else { 0.55 })
+                }
+                2 => shade(body, if ts == FAR { 1.0 } else { 0.85 }),
+                3 => turret,
+                _ => continue,
+            };
+            c.blend(x0 + x, y0 + y, col, solid);
+        }
+    }
+    if t.class == Class::Sniper {
+        let (dx, dy) = t.dir.delta();
+        let (mid, tip) = (ts / 2, ts / 2 + 1);
+        c.blend(x0 + mid + dx * tip, y0 + mid + dy * tip, turret, solid);
+    }
+    if t.shield {
+        for k in -1..=ts {
+            for (x, y) in [(k, -1), (k, ts), (-1, k), (ts, k)] {
+                c.blend(x0 + x, y0 + y, [90, 230, 255], 0.6);
+            }
+        }
+    }
+    // Полоска здоровья.
+    let max = t.class.stats().hp as i32;
+    let full = match t.hp as i32 * 3 / max {
+        0 | 1 => [230, 60, 60],
+        2 => [250, 200, 60],
+        _ => [90, 220, 100],
+    };
+    let bar = max.min(ts);
+    for k in 0..bar {
+        let col = if k * max < t.hp as i32 * bar { full } else { [60, 40, 44] };
+        c.set(x0 + (ts - bar) / 2 + k, y0 - 2, col);
+    }
+}
+
+pub fn call_color(call: TeamCall) -> Rgb {
+    match call {
+        TeamCall::Attack => [255, 130, 60],
+        TeamCall::Help => [255, 90, 160],
+        TeamCall::Defend => [90, 230, 255],
+    }
+}
+
+pub fn pickup_color(kind: PickupKind) -> Rgb {
+    match kind {
+        PickupKind::Repair => [90, 240, 120],
+        PickupKind::Shield => [90, 230, 255],
+        PickupKind::Rapid => [255, 140, 60],
+        PickupKind::Speed => [255, 230, 80],
+        PickupKind::Power => [255, 70, 70],
+        PickupKind::Pierce => [215, 222, 240],
+        PickupKind::Ghost => [180, 120, 255],
+        PickupKind::Radar => [255, 120, 200],
+        PickupKind::Supplies => [225, 135, 75],
+    }
+}
+
+fn draw_pickup(c: &mut Canvas, p: &PickupView, tick: u32) {
+    let col = pickup_color(p.kind);
+    let icon: [u8; 3] = match p.kind {
+        PickupKind::Repair => [0b010, 0b111, 0b010],
+        PickupKind::Shield => [0b111, 0b111, 0b010],
+        PickupKind::Rapid => [0b101, 0b101, 0b101],
+        PickupKind::Speed => [0b110, 0b011, 0b110],
+        PickupKind::Power => [0b101, 0b010, 0b101],
+        PickupKind::Pierce => [0b010, 0b111, 0b111],
+        PickupKind::Ghost => [0b111, 0b111, 0b101],
+        PickupKind::Radar => [0b111, 0b101, 0b111],
+        PickupKind::Supplies => [0b110, 0b111, 0b011],
+    };
+    let glow = 0.25 + 0.15 * (tick as f32 / 6.0).sin();
+    let (cx, cy, n) = (c.sc(p.x), c.sc(p.y), c.ts / 2);
+    for dy in -n..=n {
+        for dx in -n..=n {
+            let (x, y) = (cx + dx, cy + dy);
+            if dx.abs() < 2 && dy.abs() < 2 && icon[(dy + 1) as usize] >> (1 - dx) & 1 == 1 {
+                c.set(x, y, col);
+            } else {
+                c.blend(x, y, col, glow);
+            }
+        }
+    }
+}
+
+fn draw_flag(c: &mut Canvas, f: &FlagView, (x, y): (i32, i32), tick: u32) {
+    let y = if f.carrier.is_some() { y - c.ts } else { y };
+    let col = if f.team == Team::Red { RED } else { BLUE };
+    for dy in -3..=2 {
+        c.set(x - 1, y + dy, [240, 240, 240]);
+    }
+    for dy in 0..3 {
+        for dx in 0..4 {
+            let wave = ((tick / 6) as i32 + dx) / 2 % 2;
+            c.set(x + dx, y - 3 + dy + if dx > 1 { wave } else { 0 }, col);
+        }
+    }
+}
+
+/// `smooth` — сдвиг долями пикселя: только для дальнего масштаба и TrueColor.
+pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth: bool) {
+    let (Some(map), Some(s)) = (&m.map, &m.snap) else { return };
+    let (w, h) = (area.width as i32, area.height as i32 * 2);
+    let ts = if near { TILE } else { FAR };
+    let scale = Scale { ts, smooth: smooth && !near };
+    let (mw, mh) = (map.w as i32 * ts, map.h as i32 * ts);
+    // Камера следует за танком, но не выходит за карту. Считается она от того же
+    // угла, что и танк, поэтому он стоит на экране ровно и всегда чёткий.
+    let origin = |axis: usize, cam: f32, view: i32, size: i32| {
+        if size <= view {
+            (size - view) / 2 * FINE_STEPS
+        } else {
+            let q = scale.corner(cam);
+            let q = if m.camera_rests(axis) { to_whole(q) } else { settle(q) };
+            let at = q + (ts / 2 - view / 2) * FINE_STEPS;
+            at.clamp(-2 * FINE_STEPS, (size + 2 - view) * FINE_STEPS)
+        }
+    };
+    let (qx, qy) = (origin(0, m.cam.0, w, mw), origin(1, m.cam.1, h, mh));
+    let (ox, oy) = (qx.div_euclid(FINE_STEPS), qy.div_euclid(FINE_STEPS));
+    let part = (qx.rem_euclid(FINE_STEPS), qy.rem_euclid(FINE_STEPS));
+    let tile = |x: i32, y: i32| {
+        ((0..mw).contains(&x) && (0..mh).contains(&y))
+            .then(|| map.tiles[(y / ts * map.w as i32 + x / ts) as usize])
+    };
+
+    // Неподвижный мир рисуем в целых пикселях с запасом и сдвигаем целиком.
+    let mut c = Canvas { w: w + 1, h: h + 1, ts, ox, oy, px: vec![VOID; ((w + 1) * (h + 1)) as usize] };
+    for y in oy..=oy + h {
+        for x in ox..=ox + w {
+            match tile(x, y) {
+                Some(t) => c.set(x, y, tile_pixel(t, x, y, s.tick, ts)),
+                None if (-1..=mw).contains(&x) && (-1..=mh).contains(&y) => c.set(x, y, [90, 96, 120]),
+                None => {}
+            }
+        }
+    }
+    for (base, col) in m.bases.iter().zip([RED, BLUE]) {
+        if let Some((bx, by)) = base {
+            let (bx, by) = (c.sc(*bx), c.sc(*by));
+            for dy in -ts..=ts {
+                for dx in -ts..=ts {
+                    let edge = dx.abs().max(dy.abs()) == ts;
+                    c.blend(bx + dx, by + dy, col, if edge { 0.6 } else { 0.18 });
+                }
+            }
+        }
+    }
+    points::draw(&mut c, &s.points, s.tick);
+    // Стройка: клетка заполняется кирпичом снизу вверх.
+    if let Some(((tx, ty), done)) = s.you.site {
+        for y in 0..ts {
+            for x in 0..ts {
+                let ready = (ts - y) * 100 <= done as i32 * ts + 50;
+                let (px, py) = (tx as i32 * ts + x, ty as i32 * ts + y);
+                c.blend(px, py, pickup_color(PickupKind::Supplies), if ready { 0.8 } else { 0.25 });
+            }
+        }
+    }
+    for p in &s.pickups {
+        draw_pickup(&mut c, p, s.tick);
+    }
+    if let Some(z) = s.zone {
+        let (x0, y0, x1, y1) = (c.sc(z.x0), c.sc(z.y0), c.sc(z.x1), c.sc(z.y1));
+        for y in oy..=oy + h {
+            for x in ox..=ox + w {
+                if tile(x, y).is_some() && (x < x0 || x > x1 || y < y0 || y > y1) {
+                    let stripe = (x + y + (s.tick / 4) as i32) % 8 < 2;
+                    c.blend(x, y, [220, 30, 70], if stripe { 0.55 } else { 0.32 });
+                }
+            }
+        }
+    }
+    let mut c = c.shifted(part);
+
+    // Дальше координаты экранные: (0, 0) — левый верхний угол поля.
+    (c.ox, c.oy) = (0, 0);
+    let ground = c.px.clone();
+    let place = |t: &TankView| {
+        let p = m.tanks.get(&t.id).copied().unwrap_or((t.x as f32, t.y as f32));
+        // Предметы всегда в целых пикселях: на таких мелких размытие режет глаз.
+        (to_whole(scale.corner(p.0) - qx), to_whole(scale.corner(p.1) - qy))
+    };
+    let whole = |(x, y): (i32, i32)| (x.div_euclid(FINE_STEPS), y.div_euclid(FINE_STEPS));
+    let point = |x: f32, y: f32| whole((to_whole(scale.center(x) - qx), to_whole(scale.center(y) - qy)));
+    for t in &s.tanks {
+        let at = place(t);
+        let path = if matches!(t.dir, Dir::Up | Dir::Down) { at.1 + qy } else { at.0 + qx };
+        let track = path.div_euclid(FINE_STEPS);
+        draw_tank(&mut c, t, whole(at), track, me, s.tick);
+        // Листва поверх танка: силуэт немного просвечивает.
+        let (x0, y0) = whole(at);
+        for y in y0..=y0 + ts {
+            for x in x0..=x0 + ts {
+                let under = (x * FINE_STEPS + qx + FINE_STEPS / 2, y * FINE_STEPS + qy + FINE_STEPS / 2);
+                let (tx, ty) = whole(under);
+                let inside = (0..w).contains(&x) && (0..h).contains(&y);
+                if inside && tile(tx, ty) == Some(Tile::Bush) {
+                    c.blend(x, y, ground[(y * w + x) as usize], 0.5);
+                }
+            }
+        }
+    }
+    for b in &s.bullets {
+        let (dx, dy) = b.dir.delta();
+        let core = if b.heavy { [255, 120, 255] } else { [255, 255, 220] };
+        let (x, y) = point(b.x as f32, b.y as f32);
+        c.set(x, y, core);
+        c.blend(x - dx, y - dy, [255, 190, 70], 0.8);
+        c.blend(x - 2 * dx, y - 2 * dy, [255, 120, 40], 0.45);
+    }
+    for f in &s.flags {
+        // Флаг в руках едет вместе с танком, а не по округлённой точке.
+        let half = (TANK / 2) as f32;
+        let held = f.carrier.and_then(|id| m.tanks.get(&id)).map(|p| (p.0 + half, p.1 + half));
+        let (x, y) = held.unwrap_or((f.x as f32, f.y as f32));
+        draw_flag(&mut c, f, point(x, y), s.tick);
+    }
+    for (born, f) in &m.fx {
+        let age = born.elapsed();
+        draw_fx(&mut c, f, point(f.x as f32, f.y as f32), age);
+    }
+    let calls: Vec<_> = m
+        .calls
+        .iter()
+        .map(|(id, (born, call, at))| {
+            // «Помогите» едет вместе с тем, кто зовёт.
+            let half = (TANK / 2) as f32;
+            let tank = m.tanks.get(id).filter(|_| *call == TeamCall::Help);
+            let (x, y) = tank.map_or(*at, |p| (p.0 + half, p.1 + half));
+            (*call, point(x, y), born.elapsed().as_secs_f32())
+        })
+        .collect();
+    // Дальше радиуса обзора сервер ничего не присылает — затемняем.
+    let view = s.you.class.stats().view * ts / TILE;
+    let (cx, cy) = whole((scale.corner(m.cam.0) - qx, scale.corner(m.cam.1) - qy));
+    let (cx, cy) = (cx + ts / 2, cy + ts / 2);
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = (x - cx, y - cy);
+            if dx * dx + dy * dy > view * view && tile(x + ox, y + oy).is_some() {
+                c.blend(x, y, VOID, 0.55);
+            }
+        }
+    }
+
+    // Метки поверх затемнения: рамка сжимается к месту, как прицел.
+    for (call, (x, y), age) in &calls {
+        let r = ts + 1 + ((1.0 - age.fract()) * ts as f32) as i32;
+        for d in -r..=r {
+            // Только уголки: середину не закрываем.
+            if d.abs() * 2 > r {
+                for (px, py) in [(d, -r), (d, r), (-r, d), (r, d)] {
+                    c.blend(x + px, y + py, call_color(*call), 0.9);
+                }
+            }
+        }
+    }
+
+    for row in 0..area.height {
+        for col in 0..area.width {
+            let i = row as usize * 2 * w as usize + col as usize;
+            let (mut top, mut bottom) = (c.px[i], c.px[i + w as usize]);
+            if scale.smooth {
+                (top, bottom) = (coarse(top), coarse(bottom));
+            }
+            buf[(area.x + col, area.y + row)].set_symbol("▀").set_fg(color(top)).set_bg(color(bottom));
+        }
+    }
+
+    let mut label = |x: i32, y: i32, text: &str, width: i32, col: Rgb| {
+        let (sx, sy) = (x - width / 2, y.div_euclid(2));
+        if sx >= 0 && sx + width <= w && sy >= 0 && sy < area.height as i32 {
+            let style = Style::new().fg(color(col)).bold();
+            buf.set_string(area.x + sx as u16, area.y + sy as u16, text, style);
+        }
+    };
+    for t in &s.tanks {
+        let (x, y) = whole(place(t));
+        let x = x + ts / 2;
+        if let Some(e) = m.roster.iter().find(|e| e.id == t.id) {
+            let col = if t.id == me { [255; 3] } else { mix(player_color(t.id, t.team, me), [255; 3], 0.35) };
+            label(x, y - 4, &e.name, e.name.chars().count() as i32, col);
+        }
+        if let Some((_, r)) = m.reactions.get(&t.id) {
+            label(x, y - 6, r.emoji(), 2, [255; 3]);
+        }
+    }
+    for (call, (x, y), _) in &calls {
+        let (text, col) = (call.title(), call_color(*call));
+        let len = text.chars().count() as i32;
+        if (0..w).contains(x) && (0..h).contains(y) {
+            // Под меткой, а у нижнего края поля — над ней; вбок не выпадает.
+            let below = y + 2 * ts + 2;
+            let ly = if below < h { below } else { y - 2 * ts - 4 };
+            label((*x).clamp(len / 2, (w - len / 2 - 1).max(len / 2)), ly, text, len, col);
+        } else {
+            // За краем экрана: надпись у края и стрелка в нужную сторону.
+            let arrow = match () {
+                _ if *x < 0 => "◀",
+                _ if *x >= w => "▶",
+                _ if *y < 0 => "▲",
+                _ => "▼",
+            };
+            let half = len / 2 + 2;
+            let (lx, ly) = ((*x).clamp(half, (w - half - 1).max(half)), (*y).clamp(0, h - 1));
+            label(lx, ly, &format!("{arrow} {text}"), len + 2, col);
+        }
+    }
+    // Известные танки за краем экрана (союзники, а с радаром и враги).
+    for t in &s.tanks {
+        let (x, y) = whole(place(t));
+        let (x, y) = (x + ts / 2, y + ts / 2);
+        if (0..w).contains(&x) && (0..h).contains(&y) {
+            continue;
+        }
+        let (sx, sy) = (x.clamp(0, w - 1) as u16, (y.clamp(0, h - 1) / 2) as u16);
+        buf[(area.x + sx, area.y + sy)].set_symbol("◆").set_fg(color(player_color(t.id, t.team, me)));
+    }
+}
+
+fn draw_fx(c: &mut Canvas, f: &Fx, (cx, cy): (i32, i32), age: Duration) {
+    let (radius, life, col): (f32, f32, Rgb) = match f.kind {
+        FxKind::Hit => (2.0, 0.18, [255, 220, 120]),
+        FxKind::Explosion => (8.0, 0.5, [255, 130, 40]),
+        FxKind::Pickup => (6.0, 0.35, [120, 255, 200]),
+    };
+    let t = age.as_secs_f32() / life;
+    if t >= 1.0 {
+        return;
+    }
+    let r = 1.0 + radius * t * c.ts as f32 / TILE as f32;
+    let n = r.ceil() as i32;
+    for dy in -n..=n {
+        for dx in -n..=n {
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            let filled = f.kind != FxKind::Pickup || d > r - 1.5;
+            if d <= r && filled {
+                let hot = mix([255, 255, 220], col, (d / r + t).min(1.0));
+                c.blend(cx + dx, cy + dy, hot, 1.0 - t);
+            }
+        }
+    }
+}
+
+/// Мини-карта: препятствия крупными пятнами и точки — только то, что игрок
+/// и так знает. Новых сведений о врагах она не даёт.
+pub fn minimap(buf: &mut Buffer, area: Rect, m: &Match, me: u32) {
+    let (Some(map), Some(s)) = (&m.map, &m.snap) else { return };
+    let k = preview::scale(map, area.width, area.height);
+    let (pw, ph, mut px) = preview::shrink(map, k);
+    px.resize((pw * (ph + ph % 2)) as usize, VOID);
+    let mut c = Canvas { w: pw, h: ph + ph % 2, ts: 1, ox: 0, oy: 0, px };
+    // Мировая координата -> пиксель мини-карты.
+    let at = |v: i16| (v as f32 / (TILE as f32 * k)) as i32;
+
+    let (cx, cy) = (s.you.cam_x as f32, s.you.cam_y as f32);
+    let view = s.you.class.stats().view as f32;
+    for y in 0..ph {
+        for x in 0..pw {
+            let world = |p: i32| (p as f32 + 0.5) * k * TILE as f32;
+            let (wx, wy) = (world(x), world(y));
+            if (wx - cx).powi(2) + (wy - cy).powi(2) <= view * view {
+                c.blend(x, y, [255; 3], 0.16);
+            }
+            if s.zone
+                .is_some_and(|z| wx < z.x0 as f32 || wx > z.x1 as f32 || wy < z.y0 as f32 || wy > z.y1 as f32)
+            {
+                c.blend(x, y, [220, 30, 70], 0.45);
+            }
+        }
+    }
+    points::minimap(&mut c, &s.points, k, s.tick);
+    for p in &s.pickups {
+        c.set(at(p.x), at(p.y), pickup_color(p.kind));
+    }
+    for t in s.tanks.iter().filter(|t| t.id != me) {
+        c.set(at(t.x + 2), at(t.y + 2), player_color(t.id, t.team, me));
+    }
+    for f in &s.flags {
+        // Флаг мигает белым, чтобы не путать с танком.
+        let col = if f.team == Team::Red { RED } else { BLUE };
+        c.set(at(f.x), at(f.y), if s.tick / 8 % 2 == 0 { [255; 3] } else { col });
+    }
+    // Метка мигает крестом: её видно и рядом с точками танков.
+    for (id, (born, call, pos)) in &m.calls {
+        let half = (TANK / 2) as f32;
+        let tank = m.tanks.get(id).filter(|_| *call == TeamCall::Help);
+        let (x, y) = tank.map_or(*pos, |p| (p.0 + half, p.1 + half));
+        let (x, y) = (at(x as i16), at(y as i16));
+        if born.elapsed().as_millis() / 250 % 2 == 0 {
+            for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                c.set(x + dx, y + dy, call_color(*call));
+            }
+        }
+    }
+    c.set(at(s.you.cam_x), at(s.you.cam_y), if s.tick / 6 % 2 == 0 { [255, 236, 130] } else { MINE });
+
+    let left = area.x + area.width.saturating_sub(pw as u16) / 2;
+    for row in 0..(c.h as u16 / 2).min(area.height) {
+        for col in 0..(pw as u16).min(area.width) {
+            let i = (row as i32 * 2 * pw + col as i32) as usize;
+            let (top, bottom) = (c.px[i], c.px[i + pw as usize]);
+            buf[(left + col, area.y + row)].set_symbol("▀").set_fg(color(top)).set_bg(color(bottom));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEP: f32 = 1.0 / FINE_STEPS as f32;
+
+    fn canvas(w: i32, h: i32) -> Canvas {
+        Canvas { w, h, ts: FAR, ox: 0, oy: 0, px: vec![[0; 3]; (w * h) as usize] }
+    }
+
+    /// Центр яркости по горизонтали и её сумма.
+    fn weight(c: &Canvas) -> (f32, f32) {
+        let light = |i: usize| c.px[i][0] as f32;
+        let sum: f32 = (0..c.px.len()).map(light).sum();
+        let at: f32 = (0..c.px.len()).map(|i| light(i) * (i as i32 % c.w) as f32).sum();
+        (at / sum, sum)
+    }
+
+    /// Танк едет ровно — картинка сдвигается каждые ~22 мс на одну и ту же
+    /// четверть пикселя, а не раз в 88 мс на целый.
+    #[test]
+    fn far_camera_steps_are_small_and_even() {
+        let scale = Scale { ts: FAR, smooth: true };
+        let speed = Class::Medium.stats().speed as f32 / 100.0 * TICK_RATE as f32;
+        for direction in [1.0, -1.0] {
+            let at = |ms: i32| scale.corner(200.0 + direction * speed * ms as f32 / 1000.0);
+            let changes: Vec<i32> = (1..3000).filter(|ms| at(*ms) != at(ms - 1)).collect();
+            assert!(changes.iter().all(|ms| (at(*ms) - at(ms - 1)).abs() == 1));
+            for w in changes.windows(2) {
+                assert!((20..=24).contains(&(w[1] - w[0])), "пауза {} мс", w[1] - w[0]);
+            }
+        }
+    }
+
+    /// Картинка чёткая три четверти пути, а сдвиг виден вдвое чаще, чем раз
+    /// в пиксель, и никогда не идёт назад.
+    #[test]
+    fn motion_is_mostly_crisp() {
+        let shown: Vec<i32> = (-40..40).map(settle).collect();
+        assert!(shown.windows(2).all(|w| (0..=2).contains(&(w[1] - w[0]))));
+        let crisp = shown.iter().filter(|q| *q % FINE_STEPS == 0).count();
+        assert_eq!(crisp * 4, shown.len() * 3);
+        for q in -40..40 {
+            assert_eq!(to_whole(q) % FINE_STEPS, 0);
+            assert_eq!(settle(-q), -settle(q));
+            // Свой танк не дрожит, пока камера едет за ним.
+            assert_eq!(to_whole(q - settle(q)), 0);
+        }
+    }
+
+    #[test]
+    fn shifting_moves_light_without_losing_it() {
+        let mut c = canvas(9, 5);
+        c.set(4, 2, [200; 3]);
+        for f in 0..FINE_STEPS {
+            let (x, sum) = weight(&c.shifted((f, 0)));
+            assert!((x - (4.0 - f as f32 * STEP)).abs() < 0.02 && (sum - 200.0).abs() < 2.0);
+        }
+    }
+
+    #[test]
+    fn grid_aligned_things_stay_crisp() {
+        for smooth in [false, true] {
+            let scale = Scale { ts: FAR, smooth };
+            for tile in 0..40 {
+                let v = (tile * TILE) as f32;
+                assert_eq!(scale.corner(v), tile * FAR * FINE_STEPS);
+                assert_eq!(scale.center(v + 2.0), (tile * FAR + 1) * FINE_STEPS);
+            }
+        }
+        // Без плавного сдвига дробей не бывает.
+        let sharp = Scale { ts: FAR, smooth: false };
+        assert!((0..500).all(|v| sharp.corner(v as f32 * 0.37) % FINE_STEPS == 0));
+    }
+}

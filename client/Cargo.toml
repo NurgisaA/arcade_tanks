@@ -1,0 +1,15 @@
+[package]
+name = "tanks-client"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "tanks"
+path = "src/main.rs"
+
+[dependencies]
+protocol.workspace = true
+update.workspace = true
+serde.workspace = true
+serde_json = "1"
+ratatui = "0.29"

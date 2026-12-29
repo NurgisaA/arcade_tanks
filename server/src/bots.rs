@@ -1,0 +1,770 @@
+//! Боты: характеры, роли и принятие решений.
+//!
+//! Бот управляет танком так же, как человек: направлением и огнём. Врагов он
+//! видит только через [`Game::sees`], предметы — в радиусе своего обзора.
+//! Положение флагов и зоны открыто всем игрокам, поэтому известно и ботам.
+
+use super::*;
+
+/// Что умеет бот на каждой сложности.
+struct Ability {
+    /// Шанс выстрела за такт, когда цель на мушке: 0.07 — это ~0.5 с на реакцию.
+    fire: f64,
+    /// Через сколько тактов бот заново оценивает обстановку.
+    think: std::ops::Range<u32>,
+    /// С какого расстояния замечает летящий в него снаряд; 0 — не уклоняется.
+    dodge: i32,
+    builds: bool,
+}
+
+fn ability(skill: Skill) -> Ability {
+    match skill {
+        Skill::Easy => Ability { fire: 0.045, think: 14..24, dodge: 0, builds: false },
+        Skill::Normal => Ability { fire: 0.07, think: 8..14, dodge: 0, builds: true },
+        Skill::Hard => Ability { fire: 0.11, think: 6..10, dodge: 20, builds: true },
+    }
+}
+
+/// Сколько живых в королевской битве считается концовкой.
+const FINALE: usize = 3;
+
+type Point = (i32, i32);
+
+/// Характер закреплён за именем, поэтому игроки узнают ботов по повадкам.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Persona {
+    /// Без особенностей; нужен для измерения баланса классов.
+    #[default]
+    Neutral,
+    /// Лезет вплотную и не отступает.
+    Brawler,
+    /// Ждёт в кустах там, где далеко простреливается.
+    Ambusher,
+    /// Сначала бонусы, потом драка.
+    Scavenger,
+    /// Держится базы и товарищей.
+    Guardian,
+    /// Рвётся к флагу, не отвлекаясь на стычки.
+    Runner,
+    /// Бережёт себя: рано отступает и заранее уходит от зоны.
+    Survivor,
+    /// Выбирает раненых и добивает.
+    Hunter,
+}
+
+pub(super) const ROSTER: [(&str, Persona); MAX_FILL as usize] = [
+    ("Болт", Persona::Brawler),
+    ("Гайка", Persona::Guardian),
+    ("Шестерня", Persona::Runner),
+    ("Поршень", Persona::Brawler),
+    ("Клапан", Persona::Ambusher),
+    ("Ржавый", Persona::Survivor),
+    ("Дизель", Persona::Runner),
+    ("Карбид", Persona::Ambusher),
+    ("Магнит", Persona::Scavenger),
+    ("Искра", Persona::Hunter),
+    ("Гвоздь", Persona::Hunter),
+    ("Заклёпка", Persona::Guardian),
+    ("Кардан", Persona::Survivor),
+    ("Бублик", Persona::Scavenger),
+];
+
+struct Traits {
+    /// Ближе этой доли дальности (в процентах) бот не подъезжает.
+    hold: i32,
+    /// С таким HP и ниже — отход.
+    retreat: u8,
+    /// На каком расстоянии сворачивает за бонусом.
+    loot: i32,
+    /// Насколько годится в защитники базы.
+    guard: u8,
+    /// За сколько секунд уходит от зоны.
+    zone_lead: u32,
+}
+
+impl Persona {
+    fn traits(self) -> Traits {
+        let t = |hold, retreat, loot, guard, zone_lead| Traits { hold, retreat, loot, guard, zone_lead };
+        match self {
+            Persona::Neutral => t(50, 0, 45, 3, 0),
+            Persona::Brawler => t(30, 0, 25, 1, 5),
+            Persona::Ambusher => t(85, 1, 30, 5, 12),
+            Persona::Scavenger => t(50, 1, 70, 2, 10),
+            Persona::Guardian => t(55, 1, 35, 6, 10),
+            Persona::Runner => t(40, 0, 30, 0, 8),
+            Persona::Survivor => t(75, 2, 50, 4, 20),
+            Persona::Hunter => t(50, 1, 40, 2, 8),
+        }
+    }
+
+    /// Любимый класс с учётом режима.
+    pub(super) fn class(self, mode: Mode) -> Class {
+        match (self, mode) {
+            (Persona::Brawler, _) => Class::Assault,
+            (Persona::Ambusher, _) => Class::Sniper,
+            // Уйти с флагом и первым собрать бонусы помогает скорость.
+            (Persona::Runner, Mode::Ctf | Mode::Royale | Mode::Control) => Class::Assault,
+            (Persona::Scavenger, Mode::Royale | Mode::Ffa) => Class::Assault,
+            // Подходы к базе и открытые поля удобнее держать издалека.
+            (Persona::Guardian, Mode::Ctf) => Class::Sniper,
+            (Persona::Survivor, Mode::Royale | Mode::Teams) => Class::Sniper,
+            _ => Class::Medium,
+        }
+    }
+}
+
+/// Чем бот занят сейчас; пересматривается при каждом обдумывании.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Role {
+    #[default]
+    Hunt,
+    Ambush,
+    Retreat,
+    Loot,
+    /// Держаться рядом с товарищем.
+    Group,
+    /// Уход от сужающейся зоны.
+    Zone,
+    /// Не ввязываться в бой без нужды.
+    Avoid,
+    /// Везёт чужой флаг.
+    Carry,
+    Attack,
+    Defend,
+    Escort,
+    Intercept,
+    /// Берёт контрольную точку.
+    Capture,
+    /// Едет по метке товарища.
+    Answer,
+}
+
+#[derive(Default)]
+pub(super) struct BotBrain {
+    pub(super) persona: Persona,
+    pub(super) skill: Skill,
+    pub(super) role: Role,
+    /// Враг, за которым бот охотится: по нему команда выбирает общую цель.
+    pub(super) target: Option<u32>,
+    goal: Option<Point>,
+    think_at: u32,
+    /// До этого такта ждём на месте (засада, оборона).
+    rest_until: u32,
+    /// Выбранная контрольная точка: по ней товарищи делят поле между собой.
+    pub(super) post: Option<usize>,
+    want: Option<Dir>,
+    /// Соседняя клетка, в которую едем: доехав, сразу выбираем следующую.
+    step: Option<Point>,
+    last_pos: Point,
+    stuck: u32,
+    wiggle: u32,
+    /// Раньше этого такта о новом укреплении не думает.
+    build_at: u32,
+}
+
+impl BotBrain {
+    pub(super) fn new(persona: Persona, skill: Skill) -> Self {
+        Self { persona, skill, ..Default::default() }
+    }
+}
+
+/// Видимый боту враг.
+struct Foe {
+    id: u32,
+    pos: Point,
+    dist: i32,
+    hp: i32,
+}
+
+fn tile_of((x, y): Point) -> Point {
+    (x.div_euclid(TILE), y.div_euclid(TILE))
+}
+
+fn distance(a: Point, b: Point) -> i32 {
+    (a.0 - b.0).abs() + (a.1 - b.1).abs()
+}
+
+impl Game {
+    /// Свободное имя вместе с его характером.
+    pub(super) fn pick_bot(&mut self) -> (&'static str, Persona) {
+        let taken = |name: &str| self.tanks.iter().any(|t| t.bot.is_some() && t.name == name);
+        let free: Vec<_> = ROSTER.into_iter().filter(|(name, _)| !taken(name)).collect();
+        free.choose(&mut self.rng).copied().unwrap_or(("Бот", Persona::Neutral))
+    }
+
+    pub(super) fn bot_think(&mut self, i: usize) {
+        if !self.tanks[i].alive {
+            return;
+        }
+        if self.tanks[i].kit.site.is_some() {
+            return; // занят стройкой
+        }
+        let Some(mut brain) = self.tanks[i].bot.take() else { return };
+        let (want, fire) = self.bot_decide(i, &mut brain);
+        let t = &mut self.tanks[i];
+        (t.want, t.fire) = (want, fire);
+        t.bot = Some(brain);
+    }
+
+    fn bot_decide(&mut self, i: usize, brain: &mut BotBrain) -> (Option<Dir>, bool) {
+        let me = &self.tanks[i];
+        let (id, team, pos, center) = (me.id, me.team, (me.x, me.y), me.center());
+        let range = me.class.stats().range;
+        let ability = ability(brain.skill);
+        if let Some(away) = self.bot_dodge(me, ability.dodge) {
+            return (Some(away), false);
+        }
+
+        // Враг на линии огня. Намеченная цель важнее чуть более близкой.
+        let shot = self
+            .tanks
+            .iter()
+            .filter(|t| t.alive && t.enemy_of(id, team) && self.sees(me, center, t))
+            .filter_map(|t| self.line_of_fire(center, t).map(|(dir, dist)| (dir, dist, t.id)))
+            .filter(|(_, dist, _)| *dist <= range)
+            .min_by_key(|(_, dist, t)| dist - if brain.target == Some(*t) { 15 } else { 0 });
+        if let Some(dir) = self.bot_shelter(i, brain).filter(|_| ability.builds) {
+            if self.tanks[i].dir == dir {
+                self.tanks[i].kit.asked = true;
+                brain.build_at = self.tick + self.rng.gen_range(5 * SEC..9 * SEC);
+                return (None, false);
+            }
+            return (Some(dir), false);
+        }
+        let me = &self.tanks[i];
+
+        let mut fire = false;
+        if let Some((dir, dist, _)) = shot {
+            let facing = me.dir == dir;
+            // С флагом, при отходе и в рывке к базе не останавливаемся:
+            // стреляем, только если враг оказался прямо по курсу.
+            let moving = matches!(brain.role, Role::Carry | Role::Retreat)
+                || (brain.role == Role::Attack && brain.persona == Persona::Runner);
+            fire = facing && self.rng.gen_bool(ability.fire);
+            if !moving {
+                // Из круга точки за врагом не гонимся.
+                let holding = brain.post.is_some_and(|p| self.points[p].covers(center));
+                let chase = !holding && !matches!(brain.role, Role::Ambush | Role::Defend | Role::Avoid);
+                let far = dist > range * brain.persona.traits().hold / 100;
+                return ((!facing || (chase && far)).then_some(dir), fire);
+            }
+        }
+
+        // Застряли (например, упёрлись в другой танк) — дёргаемся вбок.
+        let idle = pos == brain.last_pos && brain.want.is_some();
+        brain.stuck = if idle { brain.stuck + 1 } else { 0 };
+        brain.last_pos = pos;
+        if brain.wiggle > 0 {
+            brain.wiggle -= 1;
+            return (brain.want, fire);
+        }
+        if brain.stuck > SEC * 3 / 2 {
+            (brain.stuck, brain.goal) = (0, None);
+            brain.wiggle = self.rng.gen_range(5..15);
+            brain.want = Some(Dir::ALL[self.rng.gen_range(0..4)]);
+            return (brain.want, true);
+        }
+
+        let here = tile_of(center);
+        let mut plan_step = brain.step == Some(here);
+        if self.tick >= brain.think_at {
+            brain.think_at = self.tick + self.rng.gen_range(ability.think);
+            if brain.goal == Some(here) {
+                brain.goal = None;
+                if matches!(brain.role, Role::Ambush | Role::Defend) {
+                    brain.rest_until = self.tick + self.rng.gen_range(3 * SEC..7 * SEC);
+                }
+                if brain.role == Role::Capture {
+                    brain.rest_until = self.tick + self.rng.gen_range(SEC..3 * SEC);
+                }
+            }
+            let role = (brain.role, brain.post);
+            let goal = self.bot_plan(i, brain);
+            // Пока засада никем не потревожена — стоим.
+            let resting =
+                self.tick < brain.rest_until && (brain.role, brain.post) == role && brain.target.is_none();
+            brain.goal = if resting { None } else { goal };
+            plan_step = true;
+        }
+        if plan_step {
+            brain.step = brain.goal.and_then(|g| self.map.next_step(here, g));
+            brain.want = brain
+                .step
+                .and_then(|(nx, ny)| Dir::ALL.into_iter().find(|d| d.delta() == (nx - here.0, ny - here.1)));
+        }
+        let Some(d) = brain.want else { return (None, fire) };
+        let (dx, dy) = d.delta();
+        let ahead = self.map.tile(here.0 + dx, here.1 + dy);
+        let brick = matches!(ahead, Tile::Brick | Tile::CrackedBrick);
+        (Some(d), fire || (brick && self.tanks[i].dir == d))
+    }
+
+    /// Куда отъехать от летящего снаряда. Пока пушка готова, выгоднее ответить.
+    pub(super) fn bot_dodge(&self, me: &Tank, notice: i32) -> Option<Dir> {
+        if notice == 0 || me.cooldown <= 3 || me.shield || me.protection > 0 {
+            return None;
+        }
+        let (cx, cy) = me.center();
+        let mut threats: Vec<_> = self
+            .bullets
+            .iter()
+            .filter(|b| me.enemy_of(b.owner, b.team) && Self::in_view(me, (cx, cy), b.x, b.y))
+            .filter_map(|b| {
+                let (dx, dy) = b.dir.delta();
+                let (x, y) = (cx - b.x, cy - b.y);
+                let (along, aside) = (x * dx + y * dy, x * dy.abs() + y * dx.abs());
+                let coming = along > 0 && along <= notice.min(b.range) && aside.abs() <= TANK / 2;
+                coming.then_some((along, aside, b.dir))
+            })
+            .collect();
+        threats.sort_by_key(|(along, ..)| *along);
+        let (_, aside, dir) = threats.first()?;
+        let mut sides = match dir {
+            Dir::Left | Dir::Right => [Dir::Up, Dir::Down],
+            _ => [Dir::Left, Dir::Right],
+        };
+        // Снаряд ближе к одному краю танка: в другую сторону уйти быстрее.
+        if *aside > 0 {
+            sides.reverse();
+        }
+        sides.into_iter().find(|d| {
+            let (dx, dy) = d.delta();
+            (1..=TANK / 2 + 1).all(|k| self.map.tank_fits(me.x + dx * k, me.y + dy * k))
+        })
+    }
+
+    /// Стоит ли поставить блок и с какой стороны: от погони при отходе или
+    /// на посту, пока врагов не видно. Под огнём боты не строят: замеры
+    /// показали, что секунда на месте обходится дороже укрытия.
+    fn bot_shelter(&self, i: usize, brain: &BotBrain) -> Option<Dir> {
+        let me = &self.tanks[i];
+        if self.tick < brain.build_at || me.kit.blocks == 0 {
+            return None;
+        }
+        let center = me.center();
+        let mut foes = self
+            .tanks
+            .iter()
+            .filter(|t| t.alive && t.enemy_of(me.id, me.team) && self.sees(me, center, t))
+            .peekable();
+        let dir = match brain.role {
+            Role::Retreat | Role::Avoid => {
+                let chasers = foes.filter_map(|t| self.line_of_fire(center, t));
+                chasers.filter(|(_, dist)| *dist > 4 * TILE).min_by_key(|(_, dist)| *dist)?.0
+            }
+            Role::Ambush | Role::Defend if brain.goal.is_none() && foes.peek().is_none() => me.dir,
+            _ => return None,
+        };
+        self.build_refusal(i, me.cell_ahead(dir)).is_none().then_some(dir)
+    }
+
+    /// Направление и дистанция, если по цели можно попасть с места.
+    fn line_of_fire(&self, (cx, cy): Point, t: &Tank) -> Option<(Dir, i32)> {
+        let (tx, ty) = t.center();
+        let (dx, dy) = (tx - cx, ty - cy);
+        let (dir, dist) = if dx.abs() <= 2 {
+            (if dy < 0 { Dir::Up } else { Dir::Down }, dy.abs())
+        } else if dy.abs() <= 2 {
+            (if dx < 0 { Dir::Left } else { Dir::Right }, dx.abs())
+        } else {
+            return None;
+        };
+        let (sx, sy) = dir.delta();
+        (1..dist).all(|k| self.map.tile_at_px(cx + sx * k, cy + sy * k) != Tile::Steel).then_some((dir, dist))
+    }
+
+    // ------------------------------------------------------------ выбор роли и цели
+
+    /// Обновляет роль и цель бота, возвращает клетку, куда ехать.
+    fn bot_plan(&mut self, i: usize, brain: &mut BotBrain) -> Option<Point> {
+        let persona = brain.persona;
+        let traits = persona.traits();
+        let me = &self.tanks[i];
+        let (center, hp, max_hp) = (me.center(), me.hp, me.class.stats().hp);
+        let foes = self.visible_foes(me);
+        let target = self.choose_target(me, persona, &foes);
+        brain.target = target.map(|f| f.id);
+        let prey = target.map(|f| tile_of(f.pos));
+        let finale = self.tanks.iter().filter(|t| t.alive).count() <= FINALE;
+
+        if let Some(goal) = self.zone_escape(center, traits.zone_lead) {
+            brain.role = Role::Zone;
+            return Some(goal);
+        }
+        if let Some(goal) = self.answer_call(i, brain) {
+            (brain.role, brain.post) = (Role::Answer, None);
+            return Some(goal);
+        }
+        if self.flags.len() == 2 && self.is_playing() {
+            brain.role = self.ctf_role(i, persona);
+            return self.ctf_goal(i, brain, &foes, prey);
+        }
+        if !self.points.is_empty() && self.is_playing() {
+            (brain.role, brain.post) = self.control_post(i, brain);
+            return self.control_goal(i, brain, &foes);
+        }
+        brain.post = None;
+
+        // Побитый бот ищет ремонт, а если его теснят — уходит.
+        let fragile = hp <= traits.retreat && hp < max_hp && !(self.mode == Mode::Royale && finale);
+        if fragile {
+            if let Some(p) = self.nearest_loot(i, i32::MAX, true) {
+                brain.role = Role::Retreat;
+                return Some(p);
+            }
+            if !foes.is_empty() {
+                let keep = brain.goal.filter(|_| brain.role == Role::Retreat);
+                brain.role = Role::Retreat;
+                return keep.or_else(|| self.flee_goal(center, &foes));
+            }
+        }
+        let early = self.mode == Mode::Royale && self.elapsed < ZONE_DELAY + ZONE_SHRINK / 3;
+        let radius = if early { traits.loot * 2 } else { traits.loot };
+        if let Some(p) = self.nearest_loot(i, radius, false) {
+            brain.role = Role::Loot;
+            return Some(p);
+        }
+
+        match (self.mode, persona) {
+            (Mode::Teams, p) if p != Persona::Neutral => {
+                if prey.is_some() {
+                    brain.role = Role::Hunt;
+                    return prey;
+                }
+                if let Some(goal) = self.group_goal(i, persona) {
+                    brain.role = Role::Group;
+                    return Some(goal);
+                }
+            }
+            (Mode::Royale, p) if !finale && !matches!(p, Persona::Neutral | Persona::Brawler) => {
+                // До концовки нападаем только на того, кто слабее.
+                let weak = target.is_some_and(|f| f.hp < hp as i32);
+                brain.role = if weak { Role::Hunt } else { Role::Avoid };
+                if weak {
+                    return prey;
+                }
+                if matches!(p, Persona::Ambusher | Persona::Survivor) {
+                    brain.role = Role::Ambush;
+                    let keep = brain.goal;
+                    return keep.or_else(|| self.cover_goal(tile_of(center), 12));
+                }
+                return self.wander(brain.goal);
+            }
+            (mode, Persona::Ambusher) if prey.is_none() && !(finale && mode == Mode::Royale) => {
+                // Новое место — в стороне от прежнего.
+                brain.role = Role::Ambush;
+                let keep = brain.goal;
+                return keep.or_else(|| self.cover_goal(tile_of(center), 16));
+            }
+            _ => {}
+        }
+        brain.role = Role::Hunt;
+        prey.or_else(|| self.wander(brain.goal))
+    }
+
+    fn visible_foes(&self, me: &Tank) -> Vec<Foe> {
+        let center = me.center();
+        self.tanks
+            .iter()
+            .filter(|t| t.alive && t.enemy_of(me.id, me.team) && self.sees(me, center, t))
+            .map(|t| Foe { id: t.id, pos: t.center(), dist: distance(center, t.center()), hp: t.hp as i32 })
+            .collect()
+    }
+
+    fn choose_target<'a>(&self, me: &Tank, persona: Persona, foes: &'a [Foe]) -> Option<&'a Foe> {
+        foes.iter().min_by_key(|f| {
+            if persona == Persona::Neutral {
+                return f.dist;
+            }
+            let wounded = if persona == Persona::Hunter { 25 } else { 6 };
+            // Команда сосредоточивает огонь на одной цели.
+            let mates = self.tanks.iter().filter(|t| {
+                let same = t.bot.as_ref().is_some_and(|b| b.target == Some(f.id));
+                me.team != Team::Solo && t.alive && t.id != me.id && t.team == me.team && same
+            });
+            f.dist + f.hp * wounded - 20 * mates.count().min(2) as i32
+        })
+    }
+
+    /// Ближайший полезный предмет в поле зрения.
+    fn nearest_loot(&self, i: usize, radius: i32, repair_only: bool) -> Option<Point> {
+        let me = &self.tanks[i];
+        let c = me.center();
+        self.pickups
+            .iter()
+            .filter(|p| me.wants(p.kind) && (!repair_only || p.kind == PickupKind::Repair))
+            .filter(|p| Self::in_view(me, c, p.x, p.y) && distance(c, (p.x, p.y)) < radius)
+            .min_by_key(|p| distance(c, (p.x, p.y)))
+            .map(|p| tile_of((p.x, p.y)))
+    }
+
+    /// Куда ехать, если через `lead` секунд здесь будет опасно.
+    fn zone_escape(&self, c: Point, lead: u32) -> Option<Point> {
+        let z = self.zone_at(self.elapsed + lead * SEC)?;
+        let safe = Zone { x0: z.x0 + 12, y0: z.y0 + 12, x1: z.x1 - 12, y1: z.y1 - 12 };
+        if Self::in_zone(&safe, c) {
+            return None;
+        }
+        // Пока зона велика — в её ближайший край, а не толпой в центр.
+        if safe.x1 - safe.x0 > 30 && safe.y1 - safe.y0 > 30 {
+            let edge = |v: i32, a: i16, b: i16| v.clamp(a as i32 + 8, b as i32 - 8);
+            let t = tile_of((edge(c.0, safe.x0, safe.x1), edge(c.1, safe.y0, safe.y1)));
+            if self.map.reachable(t.0, t.1) {
+                return Some(t);
+            }
+        }
+        Some(tile_of(self.zone_center))
+    }
+
+    // ------------------------------------------------------------ захват флага
+
+    /// Роли пересчитываются по живым ботам команды: погиб защитник — встанет
+    /// другой, унесли флаг — ближайшие бросятся вдогонку.
+    fn ctf_role(&self, i: usize, persona: Persona) -> Role {
+        let me = &self.tanks[i];
+        let own = me.team.index().unwrap_or(0);
+        let (mine, theirs) = (&self.flags[own], &self.flags[1 - own]);
+        if theirs.carrier == Some(me.id) {
+            return Role::Carry;
+        }
+        // Мозг думающего бота временно вынут из танка, поэтому свой характер
+        // подставляем отдельно.
+        let squad: Vec<(&Tank, Persona)> = self
+            .tanks
+            .iter()
+            .filter(|t| t.alive && t.team == me.team && theirs.carrier != Some(t.id))
+            .filter_map(|t| match &t.bot {
+                Some(b) => Some((t, b.persona)),
+                None if t.id == me.id => Some((t, persona)),
+                None => None,
+            })
+            .collect();
+        let rank = |key: &dyn Fn(&Tank, Persona) -> i32| {
+            let mine = (key(me, persona), me.id);
+            squad.iter().filter(|(t, p)| (key(t, *p), t.id) < mine).count()
+        };
+        if !mine.at_home() {
+            let chasers = squad.len().div_ceil(2);
+            if rank(&|t, _| distance(t.center(), mine.pos)) < chasers {
+                return Role::Intercept;
+            }
+        } else if squad.len() >= 2 {
+            let guards = 1 + squad.len() / 6;
+            if rank(&|_, p| -(p.traits().guard as i32)) < guards {
+                return Role::Defend;
+            }
+        }
+        if theirs.carrier.is_some() {
+            Role::Escort
+        } else {
+            Role::Attack
+        }
+    }
+
+    fn ctf_goal(&mut self, i: usize, brain: &BotBrain, foes: &[Foe], prey: Option<Point>) -> Option<Point> {
+        let me = &self.tanks[i];
+        let c = me.center();
+        let own = me.team.index().unwrap_or(0);
+        let (mine, theirs) = (&self.flags[own], &self.flags[1 - own]);
+        let (home, enemy_home) = (mine.home, theirs.home);
+        if brain.role != Role::Carry {
+            // Ремонт и бонусы — только по пути.
+            let hurt = me.hp <= brain.persona.traits().retreat;
+            if let Some(p) = self.nearest_loot(i, if hurt { 60 } else { 20 }, hurt) {
+                return Some(p);
+            }
+        }
+        match brain.role {
+            Role::Carry => Some(tile_of(home)),
+            Role::Intercept => {
+                // Кто ближе к чужой базе, чем похититель, перекрывает дорогу.
+                let ahead = distance(c, enemy_home) < distance(mine.pos, enemy_home);
+                Some(tile_of(if mine.carrier.is_some() && ahead { enemy_home } else { mine.pos }))
+            }
+            Role::Escort => Some(tile_of(if distance(c, theirs.pos) > 18 { theirs.pos } else { home })),
+            Role::Defend => {
+                if foes.iter().any(|f| Some(f.id) == brain.target && distance(f.pos, home) < 80) {
+                    return prey;
+                }
+                let post = |g: &Point| distance(*g, tile_of(home)) <= 14;
+                let keep = brain.goal.filter(post);
+                keep.or_else(|| self.cover_goal(tile_of(home), 6))
+            }
+            _ => Some(tile_of(theirs.pos)),
+        }
+    }
+
+    // ------------------------------------------------------------ захват точек
+
+    /// Какую точку выбрать и зачем. Каждый решает сам, но учитывает выбор
+    /// товарищей: чем больше их на точке, тем менее она привлекательна.
+    fn control_post(&self, i: usize, brain: &BotBrain) -> (Role, Option<usize>) {
+        let me = &self.tanks[i];
+        let (c, own, persona) = (me.center(), me.team.index(), brain.persona);
+        let mates = || self.tanks.iter().filter(|t| t.alive && t.id != me.id && t.team == me.team);
+        // Вся команда на одной точке — проигранные остальные.
+        let limit = (mates().count() + 1).div_ceil(2).max(1);
+        let choice = self.points.iter().enumerate().min_by_key(|(n, p)| {
+            // Человек «занимает» точку, если стоит в её круге.
+            let crowd = mates()
+                .filter(|t| t.bot.as_ref().map_or_else(|| p.covers(t.center()), |b| b.post == Some(*n)))
+                .count();
+            let far = distance(c, p.center()) / TILE;
+            let ours = p.owner == own;
+            let mut cost = match (ours, p.shaken()) {
+                // Нашу точку отбирают — на помощь.
+                (true, true) => far - 12 + 6 * crowd as i32,
+                // Спокойную точку стережёт один, и лишь тот, кому это по душе.
+                (true, false) => {
+                    let keen = persona.traits().guard as i32;
+                    far + 34 - 5 * keen + 40 * crowd as i32
+                }
+                (false, _) => far + 9 * crowd as i32,
+            };
+            cost += match persona {
+                // Флагоносец едет к дальним точкам охотнее, чем в оборону.
+                Persona::Runner if !ours => -far / 2,
+                Persona::Brawler if p.contested => -12,
+                Persona::Hunter if p.contested => -8,
+                Persona::Survivor if p.contested && !ours => 10,
+                _ => 0,
+            };
+            if crowd >= limit {
+                cost += 60;
+            }
+            if brain.post == Some(*n) {
+                cost -= 8;
+            }
+            (cost, (me.id as usize + n) % self.points.len())
+        });
+        let Some((n, p)) = choice else { return (Role::Hunt, None) };
+        let role = match (p.owner == own, p.shaken()) {
+            (true, true) => Role::Intercept,
+            (true, false) => Role::Defend,
+            _ => Role::Capture,
+        };
+        (role, Some(n))
+    }
+
+    fn control_goal(&mut self, i: usize, brain: &BotBrain, foes: &[Foe]) -> Option<Point> {
+        let up = self.rng.gen();
+        let me = &self.tanks[i];
+        let c = me.center();
+        let point = &self.points[brain.post?];
+        let (inside, contested, spot) = (point.covers(c), point.contested, point.center());
+        let middle = point.middle(up);
+        let traits = brain.persona.traits();
+        let hurt = me.hp <= traits.retreat;
+        if !inside || hurt {
+            let radius = if hurt { 60 } else { traits.loot / 2 };
+            if let Some(p) = self.nearest_loot(i, radius, hurt) {
+                return Some(p);
+            }
+        }
+        // Врага в самом круге выбиваем, за остальными не гоняемся.
+        let reach = if matches!(brain.persona, Persona::Brawler | Persona::Hunter) { 45 } else { 25 };
+        let foe = foes.iter().filter(|f| distance(f.pos, spot) < reach).min_by_key(|f| f.dist);
+        if let (Some(f), true) = (foe, brain.role != Role::Capture || contested) {
+            return Some(tile_of(f.pos));
+        }
+        let covered = |g: &Self, (x, y): Point| {
+            let center = (x * TILE + TILE / 2, y * TILE + TILE / 2);
+            brain.post.is_some_and(|p| g.points[p].covers(center))
+        };
+        // Точка спорная, а врага не видно: ищем его, объезжая круг.
+        let keep = brain.goal.filter(|g| covered(self, *g));
+        if keep.is_some() {
+            return keep;
+        }
+        if brain.role == Role::Defend {
+            let post = |g: &Point| distance(*g, middle) <= 10;
+            return brain.goal.filter(post).or_else(|| self.cover_goal(middle, 5));
+        }
+        self.best_spot(middle, 3, 24, |g, p| {
+            let bush = if g.map.tile(p.0, p.1) == Tile::Bush { 2 } else { 0 };
+            if covered(g, p) {
+                10 + bush
+            } else {
+                0
+            }
+        })
+        .or(Some(middle))
+    }
+
+    // ------------------------------------------------------------ места
+
+    /// К кому присоединиться. Вожаки (боец и флагоносец, а если их нет —
+    /// старший бот) сами ищут врага, остальные держатся ближайшего вожака.
+    fn group_goal(&self, i: usize, persona: Persona) -> Option<Point> {
+        let me = &self.tanks[i];
+        let c = me.center();
+        let leads = |p: Persona| matches!(p, Persona::Brawler | Persona::Runner);
+        if leads(persona) {
+            return None;
+        }
+        let mates = || self.tanks.iter().filter(|t| t.alive && t.id != me.id && t.team == me.team);
+        let leader = mates()
+            .filter(|t| t.bot.as_ref().is_none_or(|b| leads(b.persona)))
+            .min_by_key(|t| distance(c, t.center()))
+            .or_else(|| mates().min_by_key(|t| t.id).filter(|t| t.id < me.id))?;
+        // Рядом с вожаком едем туда же, куда он, — строем, а не в него.
+        let shared = leader.bot.as_ref().and_then(|b| b.goal);
+        match shared {
+            Some(goal) if distance(c, leader.center()) < 25 => Some(goal),
+            _ => Some(tile_of(leader.center())),
+        }
+    }
+
+    /// Прежняя цель, а если её нет — случайное место (в битве — внутри зоны).
+    fn wander(&mut self, current: Option<Point>) -> Option<Point> {
+        if current.is_some() {
+            return current;
+        }
+        let zone = self.zone_at(self.elapsed + 10 * SEC);
+        for _ in 0..20 {
+            let (x, y) = (self.rng.gen_range(0..self.map.w), self.rng.gen_range(0..self.map.h));
+            let safe = zone.is_none_or(|z| Self::in_zone(&z, (x * TILE, y * TILE)));
+            if safe && self.map.reachable(x, y) {
+                return Some((x, y));
+            }
+        }
+        zone.map(|_| tile_of(self.zone_center))
+    }
+
+    /// Лучшая из `n` случайных клеток вокруг точки.
+    fn best_spot(
+        &mut self,
+        (x, y): Point,
+        r: i32,
+        n: usize,
+        score: impl Fn(&Self, Point) -> i32,
+    ) -> Option<Point> {
+        let tries: Vec<Point> =
+            (0..n).map(|_| (x + self.rng.gen_range(-r..=r), y + self.rng.gen_range(-r..=r))).collect();
+        tries.into_iter().filter(|p| self.map.reachable(p.0, p.1)).max_by_key(|p| score(self, *p))
+    }
+
+    /// Место для засады: кусты с хорошим обстрелом.
+    fn cover_goal(&mut self, around: Point, r: i32) -> Option<Point> {
+        self.best_spot(around, r, 24, |g, (x, y)| {
+            let bush = if g.map.tile(x, y) == Tile::Bush { 25 } else { 0 };
+            let open: i32 = Dir::ALL
+                .iter()
+                .map(|d| {
+                    let (dx, dy) = d.delta();
+                    (1..=16).take_while(|k| !g.map.tile(x + dx * k, y + dy * k).blocks_bullet()).count()
+                        as i32
+                })
+                .sum();
+            bush + open
+        })
+    }
+
+    /// Куда отступить: подальше от всех видимых врагов, лучше в кусты.
+    fn flee_goal(&mut self, c: Point, foes: &[Foe]) -> Option<Point> {
+        self.best_spot(tile_of(c), 12, 16, |g, (x, y)| {
+            let away = foes.iter().map(|f| distance(f.pos, (x * TILE, y * TILE))).min().unwrap_or(0);
+            away + if g.map.tile(x, y) == Tile::Bush { 20 } else { 0 }
+        })
+    }
+}

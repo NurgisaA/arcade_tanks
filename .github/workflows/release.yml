@@ -1,0 +1,97 @@
+# Выпуск: поднять version в Cargo.toml, закоммитить и отправить тег vX.Y.Z.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Тег совпадает с версией в Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::тег $GITHUB_REF_NAME, а в Cargo.toml версия $version"
+            exit 1
+          fi
+
+  build:
+    needs: version
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          # musl: программа не зависит от системных библиотек дистрибутива.
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      PACKAGE: tanks-${{ github.ref_name }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: Упаковка
+        run: |
+          mkdir "$PACKAGE"
+          cp -r maps README.md "$PACKAGE/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/$TARGET/release/tanks.exe" "target/$TARGET/release/tanks-server.exe" "$PACKAGE/"
+            7z a "$PACKAGE.zip" "$PACKAGE"
+          else
+            cp "target/$TARGET/release/tanks" "target/$TARGET/release/tanks-server" "$PACKAGE/"
+            tar czf "$PACKAGE.tar.gz" "$PACKAGE"
+          fi
+      - name: Собранное запускается
+        # Intel-сборку на ARM-маке запускает Rosetta, а её на раннере может не быть.
+        if: matrix.name != 'macos-x86_64'
+        run: |
+          "$PACKAGE/tanks" --version
+          "$PACKAGE/tanks-server" --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ env.PACKAGE }}.*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Публикация
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          sha256sum * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Танчики $GITHUB_REF_NAME" --generate-notes

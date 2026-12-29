@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["protocol", "server", "client", "update"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+protocol = { path = "protocol" }
+update = { path = "update" }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+# Проверки переполнения оставлены включёнными: сервер работает с чужим вводом.
+overflow-checks = true

@@ -1,0 +1,214 @@
+//! Карта: генерация, столкновения, поиск пути.
+
+use protocol::{motion, MapData, Tile, TILE};
+use rand::Rng;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+pub struct Map {
+    name: String,
+    pub w: i32,
+    pub h: i32,
+    pub tiles: Vec<Tile>,
+    pub bases: [(i32, i32); 2],
+    /// Контрольные точки в половинах клетки (как в `MapData`).
+    pub points: Vec<(u16, u16)>,
+    /// Клетки, куда можно доехать: только там появляются танки и предметы.
+    pub reach: Vec<bool>,
+}
+
+impl Map {
+    pub fn empty(w: i32, h: i32) -> Self {
+        let n = (w * h) as usize;
+        let bases = [(2, h / 2), (w - 3, h - 1 - h / 2)];
+        Self {
+            name: "Случайная".into(),
+            w,
+            h,
+            tiles: vec![Tile::Floor; n],
+            bases,
+            points: vec![],
+            reach: vec![true; n],
+        }
+    }
+
+    /// Готовая карта; данные уже прошли `validate`.
+    pub fn from_data(d: &MapData) -> Self {
+        let mut m = Self::empty(d.w as i32, d.h as i32);
+        m.name = d.name.clone();
+        m.tiles = d.tiles.clone();
+        m.reach = d.reachable();
+        m.points = d.points_or_auto();
+        if let Some(b) = d.bases {
+            m.bases = b.map(|(x, y)| (x as i32, y as i32));
+        }
+        m
+    }
+
+    pub fn data(&self) -> MapData {
+        MapData {
+            name: self.name.clone(),
+            w: self.w as u16,
+            h: self.h as u16,
+            tiles: self.tiles.clone(),
+            bases: Some(self.bases.map(|(x, y)| (x as u16, y as u16))),
+            points: self.points.clone(),
+        }
+    }
+
+    pub fn reachable(&self, tx: i32, ty: i32) -> bool {
+        self.index(tx, ty).is_some_and(|i| self.reach[i])
+    }
+
+    pub fn index(&self, tx: i32, ty: i32) -> Option<usize> {
+        ((0..self.w).contains(&tx) && (0..self.h).contains(&ty)).then(|| (ty * self.w + tx) as usize)
+    }
+
+    /// За границей карты — сталь.
+    pub fn tile(&self, tx: i32, ty: i32) -> Tile {
+        self.index(tx, ty).map_or(Tile::Steel, |i| self.tiles[i])
+    }
+
+    pub fn tile_at_px(&self, x: i32, y: i32) -> Tile {
+        self.tile(x.div_euclid(TILE), y.div_euclid(TILE))
+    }
+
+    pub fn set(&mut self, tx: i32, ty: i32, t: Tile) {
+        if let Some(i) = self.index(tx, ty) {
+            self.tiles[i] = t;
+        }
+    }
+
+    /// Помещается ли танк с левым верхним углом в точке (x, y).
+    pub fn tank_fits(&self, x: i32, y: i32) -> bool {
+        motion::tank_fits(|tx, ty| self.tile(tx, ty), x, y)
+    }
+
+    /// Случайная карта, симметричная относительно центра: стороны равны.
+    pub fn generate(w: i32, h: i32, rng: &mut impl Rng) -> Self {
+        for _ in 0..200 {
+            let mut m = Self::attempt(w, h, rng);
+            if m.connected() {
+                let data = m.data();
+                (m.reach, m.points) = (data.reachable(), data.points_or_auto());
+                return m;
+            }
+        }
+        let mut m = Self::empty(w, h);
+        m.points = m.data().points_or_auto();
+        m
+    }
+
+    fn attempt(w: i32, h: i32, rng: &mut impl Rng) -> Self {
+        let mut m = Self::empty(w, h);
+        for _ in 0..w * h / 14 {
+            let kind = match rng.gen_range(0..100) {
+                0..=54 => Tile::Brick,
+                55..=69 => Tile::Steel,
+                70..=80 => Tile::Water,
+                _ => Tile::Bush,
+            };
+            let (x, y) = (rng.gen_range(0..w), rng.gen_range(0..h));
+            let (bw, bh) = match kind {
+                Tile::Bush | Tile::Water => (rng.gen_range(2..=4), rng.gen_range(1..=3)),
+                _ if rng.gen() => (rng.gen_range(1..=5), 1),
+                _ => (1, rng.gen_range(1..=4)),
+            };
+            for ty in y..y + bh {
+                for tx in x..x + bw {
+                    m.set(tx, ty, kind);
+                    m.set(w - 1 - tx, h - 1 - ty, kind);
+                }
+            }
+        }
+        for (i, (bx, by)) in m.bases.into_iter().enumerate() {
+            for dy in -2..=2 {
+                for dx in -2..=2i32 {
+                    m.set(bx + dx, by + dy, Tile::Floor);
+                }
+            }
+            // Кирпичная стенка перед флагом.
+            let front = if i == 0 { 2 } else { -2 };
+            for dy in -1..=1 {
+                m.set(bx + front, by + dy, Tile::Brick);
+            }
+        }
+        m
+    }
+
+    /// Все проходимые клетки (кирпич можно прострелить) связаны между собой.
+    fn connected(&self) -> bool {
+        let reach = self.data().reachable();
+        self.tiles.iter().zip(reach).all(|(t, r)| r || matches!(t, Tile::Steel | Tile::Water))
+    }
+
+    fn neighbours(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        let (x, y) = (i as i32 % self.w, i as i32 / self.w);
+        [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().filter_map(move |(dx, dy)| self.index(x + dx, y + dy))
+    }
+
+    /// Первая клетка кратчайшего пути; кирпич проходим, но «дорогой».
+    pub fn next_step(&self, from: (i32, i32), to: (i32, i32)) -> Option<(i32, i32)> {
+        let (start, goal) = (self.index(from.0, from.1)?, self.index(to.0, to.1)?);
+        if start == goal {
+            return None;
+        }
+        // Ищем от цели к старту: тогда предок старта и есть нужный шаг.
+        let mut dist = vec![u32::MAX; self.tiles.len()];
+        let mut heap = BinaryHeap::from([Reverse((0u32, goal))]);
+        dist[goal] = 0;
+        while let Some(Reverse((d, i))) = heap.pop() {
+            if i == start {
+                break;
+            }
+            if d > dist[i] {
+                continue;
+            }
+            for j in self.neighbours(i) {
+                let cost = match self.tiles[j] {
+                    Tile::Steel | Tile::Water if j != start => continue,
+                    Tile::Brick => 6,
+                    Tile::CrackedBrick => 3,
+                    _ => 1,
+                };
+                if d + cost < dist[j] {
+                    dist[j] = d + cost;
+                    heap.push(Reverse((d + cost, j)));
+                }
+            }
+        }
+        let best = self.neighbours(start).min_by_key(|&j| dist[j])?;
+        (dist[best] != u32::MAX).then_some((best as i32 % self.w, best as i32 / self.w))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{rngs::StdRng, SeedableRng};
+
+    #[test]
+    fn generated_maps_are_connected_and_symmetric() {
+        for seed in 0..50 {
+            let m = Map::generate(32, 24, &mut StdRng::seed_from_u64(seed));
+            assert!(m.connected());
+            assert!(m.tiles.contains(&Tile::Brick));
+            let rev: Vec<_> = m.tiles.iter().rev().copied().collect();
+            assert_eq!(m.tiles, rev);
+        }
+    }
+
+    #[test]
+    fn path_goes_around_steel() {
+        let mut m = Map::empty(5, 5);
+        for y in 0..4 {
+            m.set(2, y, Tile::Steel);
+        }
+        let mut p = (0, 0);
+        for _ in 0..12 {
+            p = m.next_step(p, (4, 0)).unwrap();
+            assert_ne!(m.tile(p.0, p.1), Tile::Steel);
+        }
+        assert_eq!(p, (4, 0));
+    }
+}

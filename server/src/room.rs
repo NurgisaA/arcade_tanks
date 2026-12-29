@@ -1,0 +1,350 @@
+//! Комната: задача, которая владеет матчем и рассылает его участникам.
+
+use crate::game::{Event, Game, MapSource};
+use crate::hub::{pack, Hub, Peer, RoomHandle};
+use crate::store::{key, Stat};
+use protocol::*;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{interval, MissedTickBehavior};
+
+pub const MAX_HUMANS: usize = 16;
+/// Сколько тактов пустая комната живёт до удаления.
+const EMPTY_GRACE: u32 = 10 * TICK_RATE;
+/// Сколько тактов после обрыва связи место ждёт игрока.
+const HOLD: u32 = 60 * TICK_RATE;
+
+pub enum Cmd {
+    Join {
+        peer: Peer,
+        class: Class,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Leave(u32),
+    /// Обрыв связи: игрок не выходил и может вернуться.
+    Lost(u32),
+    SetClass {
+        id: u32,
+        class: Class,
+    },
+    Input {
+        id: u32,
+        seq: u32,
+        dir: Option<Dir>,
+        fire: bool,
+    },
+    Build(u32),
+    Chat {
+        id: u32,
+        team_only: bool,
+        text: String,
+    },
+    React {
+        id: u32,
+        reaction: Reaction,
+    },
+    Call {
+        id: u32,
+        call: TeamCall,
+    },
+}
+
+struct Room {
+    hub: Arc<Hub>,
+    id: u32,
+    name: String,
+    game: Game,
+    map: Arc<Mutex<Arc<MapData>>>,
+    rated: bool,
+    peers: BTreeMap<u32, Peer>,
+    /// Места пропавших: имя и сколько тактов ещё ждать.
+    held: BTreeMap<u32, (String, u32)>,
+    /// Последнее намерение каждого игрока и число тактов с ним.
+    acks: BTreeMap<u32, (u32, u32)>,
+    info: Arc<Mutex<RoomInfo>>,
+}
+
+/// Параметры новой комнаты.
+pub struct Setup {
+    pub name: String,
+    pub mode: Mode,
+    pub fill: u8,
+    pub skill: Skill,
+    pub source: MapSource,
+    pub permanent: bool,
+    /// Бои на картах игроков не идут в рейтинг: на них легко подстроить победу.
+    pub rated: bool,
+}
+
+pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
+    let Setup { name, mode, fill, skill, source, permanent, rated } = setup;
+    let (tx, mut rx) = mpsc::channel(1024);
+    let game = Game::new(mode, fill, source, rand::random()).with_skill(skill);
+    let map = game.map.data();
+    let info = Arc::new(Mutex::new(RoomInfo {
+        id,
+        name: name.clone(),
+        mode,
+        humans: 0,
+        bots: game.bots() as u8,
+        skill,
+        max: MAX_HUMANS as u8,
+        playing: false,
+        map: map.name.clone(),
+        size: (map.w, map.h),
+        map_version: 0,
+        rated,
+    }));
+    let map = Arc::new(Mutex::new(Arc::new(map)));
+    let mut room = Room {
+        map: map.clone(),
+        hub,
+        id,
+        name,
+        game,
+        rated,
+        peers: BTreeMap::new(),
+        held: BTreeMap::new(),
+        acks: BTreeMap::new(),
+        info: info.clone(),
+    };
+    tokio::spawn(async move {
+        let mut ticks = interval(Duration::from_micros(1_000_000 / TICK_RATE as u64));
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut empty = 0;
+        loop {
+            tokio::select! {
+                _ = ticks.tick() => {
+                    room.expire();
+                    if !room.peers.is_empty() {
+                        empty = 0;
+                        room.tick();
+                    } else if !permanent && room.held.is_empty() {
+                        empty += 1;
+                        if empty > EMPTY_GRACE {
+                            break;
+                        }
+                    }
+                }
+                Some(cmd) = rx.recv() => room.handle(cmd),
+            }
+        }
+        // Опоздавшие Join получат отказ: их reply уничтожится вместе с rx.
+        room.hub.rooms.lock().unwrap().remove(&room.id);
+    });
+    RoomHandle { tx, info, map }
+}
+
+impl Room {
+    fn broadcast(&self, msg: &ServerMsg) {
+        let bytes = pack(msg);
+        for p in self.peers.values() {
+            p.send_raw(bytes.clone());
+        }
+    }
+
+    fn update_info(&self) {
+        let mut i = self.info.lock().unwrap();
+        i.humans = self.peers.len() as u8;
+        i.bots = self.game.bots() as u8;
+        i.playing = self.game.is_playing();
+    }
+
+    fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Join { peer, class, reply } => {
+                // Имя подтверждено токеном при входе, поэтому это тот же игрок.
+                // Старое соединение могло ещё не заметить обрыва.
+                let same = |name: &str| key(name) == key(&peer.name);
+                let seat = (self.held.iter().find(|(_, h)| same(&h.0)).map(|(id, _)| *id))
+                    .or_else(|| self.peers.values().find(|p| same(&p.name)).map(|p| p.id));
+                let full = seat.is_none() && self.peers.len() + self.held.len() >= MAX_HUMANS;
+                if reply.send(if full { Err("Комната заполнена".into()) } else { Ok(()) }).is_err() || full
+                {
+                    return;
+                }
+                let joined =
+                    ServerMsg::Joined { room: self.id, name: self.name.clone(), mode: self.game.mode };
+                peer.send(&joined);
+                peer.send(&ServerMsg::Map(self.game.map.data()));
+                let news = if let Some(old) = seat {
+                    self.held.remove(&old);
+                    self.peers.remove(&old);
+                    self.acks.remove(&old);
+                    self.game.resume(old, peer.id);
+                    self.game.set_class(peer.id, class);
+                    FeedEvent::Back(peer.name.clone())
+                } else {
+                    self.game.join(peer.id, peer.name.clone(), class);
+                    FeedEvent::Joined(peer.name.clone())
+                };
+                self.broadcast(&ServerMsg::Feed(news));
+                self.peers.insert(peer.id, peer);
+                self.update_info();
+            }
+            Cmd::Leave(id) => {
+                if let Some(p) = self.peers.remove(&id) {
+                    self.acks.remove(&id);
+                    self.game.leave(id);
+                    self.broadcast(&ServerMsg::Feed(FeedEvent::Left(p.name)));
+                    self.update_info();
+                }
+            }
+            Cmd::Lost(id) => {
+                if let Some(p) = self.peers.remove(&id) {
+                    self.acks.remove(&id);
+                    self.game.hold(id);
+                    self.held.insert(id, (p.name.clone(), HOLD));
+                    self.broadcast(&ServerMsg::Feed(FeedEvent::Lost(p.name)));
+                    self.update_info();
+                }
+            }
+            Cmd::SetClass { id, class } => self.game.set_class(id, class),
+            Cmd::Input { id, seq, dir, fire } => {
+                self.game.input(id, dir, fire);
+                self.acks.insert(id, (seq, 0));
+            }
+            Cmd::Build(id) => self.game.build(id),
+            Cmd::Chat { id, team_only, text } => {
+                let Some(p) = self.peers.get(&id) else { return };
+                let team = self.game.team(id);
+                let team_only = team_only && team != Team::Solo;
+                let bytes = pack(&ServerMsg::Chat {
+                    scope: if team_only { ChatScope::Team } else { ChatScope::Room },
+                    from: p.name.clone(),
+                    team,
+                    text,
+                });
+                for q in self.peers.values() {
+                    if !team_only || self.game.team(q.id) == team {
+                        q.send_raw(bytes.clone());
+                    }
+                }
+            }
+            Cmd::Call { id, call } => self.game.call(id, call),
+            Cmd::React { id, reaction } => {
+                if let Some(p) = self.peers.get(&id) {
+                    self.broadcast(&ServerMsg::React { id, name: p.name.clone(), reaction });
+                }
+            }
+        }
+    }
+
+    /// Кто не вернулся вовремя, тот вышел. Идёт и в пустой комнате, где бой
+    /// стоит на паузе.
+    fn expire(&mut self) {
+        let mut gone = vec![];
+        self.held.retain(|id, (name, left)| {
+            *left -= 1;
+            if *left == 0 {
+                gone.push((*id, std::mem::take(name)));
+            }
+            *left > 0
+        });
+        for (id, name) in gone {
+            self.game.leave(id);
+            self.broadcast(&ServerMsg::Feed(FeedEvent::Left(name)));
+            self.update_info();
+        }
+    }
+
+    fn tick(&mut self) {
+        self.game.step();
+        for (_, ticks) in self.acks.values_mut() {
+            *ticks = ticks.saturating_add(1);
+        }
+        for e in std::mem::take(&mut self.game.events) {
+            self.on_event(e);
+        }
+        let tiles = std::mem::take(&mut self.game.changed_tiles);
+        if std::mem::take(&mut self.game.map_replaced) {
+            let map = self.game.map.data();
+            {
+                let mut i = self.info.lock().unwrap();
+                (i.map, i.size) = (map.name.clone(), (map.w, map.h));
+                i.map_version = i.map_version.wrapping_add(1);
+                *self.map.lock().unwrap() = Arc::new(map.clone());
+            }
+            self.broadcast(&ServerMsg::Map(map));
+        } else if !tiles.is_empty() {
+            self.broadcast(&ServerMsg::Tiles(tiles));
+        }
+        if std::mem::take(&mut self.game.roster_dirty) {
+            self.broadcast(&ServerMsg::Roster(self.game.roster()));
+            self.update_info();
+        }
+        for p in self.peers.values() {
+            if let Some(s) = self.game.snapshot(p.id) {
+                p.send_snapshot(self.acks.get(&p.id).copied().unwrap_or_default(), s);
+            }
+        }
+    }
+
+    /// Рейтинг растёт только в игре против людей: ботов «фармить» нельзя.
+    fn on_event(&mut self, e: Event) {
+        // Пропавший тоже считается: обрывом от поражения не уйти.
+        let human = |id: u32| {
+            let held = || self.held.get(&id).map(|h| h.0.as_str());
+            self.peers.get(&id).map(|p| p.name.as_str()).or_else(held)
+        };
+        let add = |name: &str, stat: Stat| {
+            if self.rated {
+                self.hub.store.add(name, stat);
+            }
+        };
+        let feed = match e {
+            Event::RoundStart => FeedEvent::RoundStart,
+            Event::Kill { killer, victim } => {
+                if let (Some(k), Some(v)) = (killer.and_then(human), human(victim)) {
+                    add(k, Stat::Kill);
+                    add(v, Stat::Death);
+                }
+                FeedEvent::Kill { killer: killer.map(|k| self.game.name(k)), victim: self.game.name(victim) }
+            }
+            Event::FlagTaken { by, flag } => FeedEvent::FlagTaken { by: self.game.name(by), flag },
+            Event::FlagDropped { flag } => FeedEvent::FlagDropped { flag },
+            Event::FlagReturned { flag } => FeedEvent::FlagReturned { flag },
+            Event::FlagCaptured { by, flag } => {
+                if let (Some(p), true) = (human(by), self.game.has_human_enemy(by)) {
+                    add(p, Stat::Capture);
+                }
+                FeedEvent::FlagCaptured { by: self.game.name(by), flag }
+            }
+            Event::PointTaken { by, point, team, first } => {
+                if let (Some(p), true) = (human(by), first && self.game.has_human_enemy(by)) {
+                    add(p, Stat::Point);
+                }
+                FeedEvent::PointTaken { by: self.game.name(by), point, team }
+            }
+            Event::PointLost { point, team } => FeedEvent::PointLost { point, team },
+            Event::Call { by, call, pos } => {
+                let bytes = pack(&ServerMsg::Call { id: by, call, x: pos.0 as i16, y: pos.1 as i16 });
+                let team = self.game.team(by);
+                for p in self.peers.values().filter(|p| self.game.team(p.id) == team) {
+                    p.send_raw(bytes.clone());
+                }
+                return;
+            }
+            Event::Denied { id, why } => {
+                if let Some(p) = self.peers.get(&id) {
+                    p.send(&ServerMsg::Notice(why.into()));
+                }
+                return;
+            }
+            Event::RoundEnd { winners, participants } => {
+                for id in participants {
+                    if let (Some(p), true) = (human(id), self.game.has_human_enemy(id)) {
+                        add(p, Stat::Game);
+                        if winners.contains(&id) {
+                            add(p, Stat::Win);
+                        }
+                    }
+                }
+                return;
+            }
+        };
+        self.broadcast(&ServerMsg::Feed(feed));
+    }
+}
