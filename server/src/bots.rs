@@ -168,11 +168,20 @@ pub(super) struct BotBrain {
     wiggle: u32,
     /// Раньше этого такта о новом укреплении не думает.
     build_at: u32,
+    /// Танком управляет нейросеть.
+    pub(super) mind: Option<Box<neural::Mind>>,
+    /// Учитель: решает сам, а `mind` только наблюдает.
+    pub(super) watched: bool,
 }
 
 impl BotBrain {
     pub(super) fn new(persona: Persona, skill: Skill) -> Self {
         Self { persona, skill, ..Default::default() }
+    }
+
+    #[cfg(feature = "gym")]
+    pub(super) fn goal(&self) -> Option<Point> {
+        self.goal
     }
 }
 
@@ -208,7 +217,10 @@ impl Game {
             return; // занят стройкой
         }
         let Some(mut brain) = self.tanks[i].bot.take() else { return };
-        let (want, fire) = self.bot_decide(i, &mut brain);
+        let (want, fire) = match brain.mind.as_ref().filter(|_| !brain.watched) {
+            Some(mind) => mind.held(),
+            None => self.bot_decide(i, &mut brain),
+        };
         let t = &mut self.tanks[i];
         (t.want, t.fire) = (want, fire);
         t.bot = Some(brain);
@@ -375,7 +387,7 @@ impl Game {
     }
 
     /// Направление и дистанция, если по цели можно попасть с места.
-    fn line_of_fire(&self, me: &Tank, t: &Tank) -> Option<(Dir, i32)> {
+    pub(super) fn line_of_fire(&self, me: &Tank, t: &Tank) -> Option<(Dir, i32)> {
         let (cx, cy) = me.center();
         let (tx, ty) = t.center();
         let (dx, dy) = (tx - cx, ty - cy);
@@ -525,7 +537,7 @@ impl Game {
     }
 
     /// Ближайший полезный предмет в поле зрения.
-    fn nearest_loot(&self, i: usize, radius: i32, repair_only: bool) -> Option<Point> {
+    pub(super) fn nearest_loot(&self, i: usize, radius: i32, repair_only: bool) -> Option<Point> {
         let me = &self.tanks[i];
         let c = me.center();
         let eye = self.eye(me);

@@ -1,5 +1,7 @@
 mod conn;
 mod game;
+#[cfg(feature = "gym")]
+pub use game::{gym, neural};
 mod hub;
 mod map;
 mod room;

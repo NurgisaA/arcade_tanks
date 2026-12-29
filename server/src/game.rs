@@ -23,6 +23,11 @@ use fort::Kit;
 #[path = "calls.rs"]
 mod calls;
 use calls::Call;
+#[cfg(feature = "gym")]
+#[path = "gym.rs"]
+pub mod gym;
+#[path = "neural.rs"]
+pub mod neural;
 #[path = "terrain.rs"]
 mod terrain;
 
@@ -109,6 +114,16 @@ pub enum Event {
     },
 }
 
+/// Сколько всего танк сделал за раунд: по этому учится нейробот.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    dealt: u16,
+    taken: u16,
+    picked: u16,
+    returned: u16,
+    shots: u16,
+}
+
 struct Tank {
     id: u32,
     name: String,
@@ -154,6 +169,10 @@ struct Tank {
     deaths: u16,
     captures: u16,
     assists: u16,
+    tally: Tally,
+    /// Что делал за последний шаг обучения.
+    #[cfg(feature = "gym")]
+    done: neural::Act,
     /// Участвует ли в текущем раунде (опоздавшие в королевскую битву — нет).
     in_round: bool,
 }
@@ -439,6 +458,9 @@ impl Game {
             deaths: 0,
             captures: 0,
             assists: 0,
+            tally: Tally::default(),
+            #[cfg(feature = "gym")]
+            done: neural::Act::default(),
             in_round: !late,
         });
         if !late {
@@ -566,6 +588,7 @@ impl Game {
             (t.kills, t.deaths, t.captures, t.assists) = (0, 0, 0, 0);
             t.alive = false;
             t.in_round = true;
+            t.tally = Tally::default();
             t.kit = Kit::new(self.mode);
             t.watching = None;
         }
@@ -757,6 +780,7 @@ impl Game {
             t.cooldown = if t.has(PickupKind::Rapid) { stats.cooldown / 2 } else { stats.cooldown };
             t.protection = 0; // стрелять под неуязвимостью нельзя
             t.reveal = REVEAL;
+            t.tally.shots += 1;
             let ((cx, cy), (dx, dy)) = (t.center(), t.dir.delta());
             self.bullets.push(Bullet {
                 x: cx + dx * 2,
@@ -793,10 +817,17 @@ impl Game {
             t.shield = false;
             return;
         }
-        t.hp = t.hp.saturating_sub(amount);
-        if t.hp > 0 {
+        let lost = amount.min(t.hp) as u16;
+        t.hp -= lost as u8;
+        t.tally.taken += lost;
+        let survived = t.hp > 0;
+        if let Some(k) = from.and_then(|id| self.index_of(id)) {
+            self.tanks[k].tally.dealt += lost;
+        }
+        if survived {
             return;
         }
+        let t = &mut self.tanks[i];
         t.alive = false;
         t.watching = from;
         t.respawn = if self.mode == Mode::Royale && self.phase == Phase::Playing { 0 } else { RESPAWN };
@@ -923,6 +954,7 @@ impl Game {
                 PickupKind::Supplies => t.kit.add_crate(),
                 timed => t.effects[timed as usize] = EFFECT,
             }
+            t.tally.picked += 1;
             taken.push((p.x, p.y));
             false
         });
@@ -967,7 +999,11 @@ impl Game {
                 continue;
             }
             f.dropped = f.dropped.saturating_sub(1);
-            match self.tanks.iter().find(near) {
+            let by = self.tanks.iter().position(|t| near(&t));
+            if let Some(t) = by.map(|k| &mut self.tanks[k]).filter(|t| t.team == f.team) {
+                t.tally.returned += 1;
+            }
+            match by.map(|k| &self.tanks[k]) {
                 Some(t) if t.team != f.team => {
                     f.carrier = Some(t.id);
                     self.events.push(Event::FlagTaken { by: t.id, flag: f.team });
@@ -1168,6 +1204,27 @@ impl Game {
             points: self.points.iter().map(ControlPoint::view).collect(),
             zone: self.zone(),
             fx: self.fx.iter().filter(|f| lit(f.x as i32, f.y as i32)).copied().collect(),
+        })
+    }
+
+    /// Строка ленты об этом событии; о метках, отказах и конце раунда —
+    /// отдельные сообщения.
+    pub fn feed(&self, e: &Event) -> Option<FeedEvent> {
+        let name = |id: &u32| self.name(*id);
+        Some(match e {
+            Event::RoundStart => FeedEvent::RoundStart,
+            Event::Kill { killer, victim } => {
+                FeedEvent::Kill { killer: killer.as_ref().map(name), victim: name(victim) }
+            }
+            Event::FlagTaken { by, flag } => FeedEvent::FlagTaken { by: name(by), flag: *flag },
+            Event::FlagDropped { flag } => FeedEvent::FlagDropped { flag: *flag },
+            Event::FlagReturned { flag } => FeedEvent::FlagReturned { flag: *flag },
+            Event::FlagCaptured { by, flag } => FeedEvent::FlagCaptured { by: name(by), flag: *flag },
+            Event::PointTaken { by, point, team, .. } => {
+                FeedEvent::PointTaken { by: name(by), point: *point, team: *team }
+            }
+            Event::PointLost { point, team } => FeedEvent::PointLost { point: *point, team: *team },
+            Event::Call { .. } | Event::Denied { .. } | Event::RoundEnd { .. } => return None,
         })
     }
 

@@ -1342,6 +1342,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tanks-gym"
+version = "0.2.0"
+dependencies = [
+ "protocol",
+ "tanks-server",
+]
+
+[[package]]
 name = "tanks-server"
 version = "0.2.0"
 dependencies = [

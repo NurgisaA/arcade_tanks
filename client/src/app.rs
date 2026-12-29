@@ -1,6 +1,7 @@
 //! Состояние клиента. Здесь нет игровой логики: только то, что прислал сервер.
 
 use crate::controls::{latin, Controls};
+use crate::demo::Player;
 use crate::fog::Fog;
 use crate::net::{split_code, Conn, Expect, Finder, NetEvent, OpenError};
 use crate::profile::Profile;
@@ -54,6 +55,8 @@ pub struct Match {
     pub fog: Fog,
     lit_at: Instant,
     born: Instant,
+    /// Время записи; в игре время обычное.
+    clock: Option<f64>,
 }
 
 pub struct NewRoom {
@@ -111,6 +114,8 @@ pub struct App {
     pub truecolor: bool,
     pub profile: Profile,
     pub finder: Finder,
+    /// Открытая запись боя: тогда сети нет.
+    pub demo: Option<Player>,
     /// Экран входа: 0 — имя, 1 — адрес, дальше найденные серверы.
     pub field: usize,
     /// Куда подключаемся; может быть с кодом: «адрес#код».
@@ -153,6 +158,7 @@ impl App {
             truecolor: true,
             profile,
             finder: Finder::new(),
+            demo: None,
             field,
             connecting: None,
             untrusted: None,
@@ -265,6 +271,52 @@ impl App {
         }
     }
 
+    /// Открывает запись вместо игры.
+    pub fn watch(&mut self, player: Player) {
+        self.me = player.me();
+        self.name = player.name();
+        self.on_msg(player.joined());
+        self.demo = Some(player);
+        if let Screen::Game(m) = &mut self.screen {
+            m.smooth = Smooth::new(0, 0.0);
+        }
+    }
+
+    fn play_demo(&mut self, now: Instant) {
+        let Some(mut p) = self.demo.take() else { return };
+        p.advance(now);
+        while let Some(m) = p.poll() {
+            if let Screen::Game(g) = &mut self.screen {
+                g.clock = Some(p.time());
+            }
+            self.on_msg(m);
+        }
+        if let Screen::Game(m) = &mut self.screen {
+            m.clock = Some(p.time());
+            m.fx.retain(|(t, _)| t.elapsed() < Duration::from_millis(500));
+            m.compose();
+        }
+        self.demo = Some(p);
+    }
+
+    fn demo_key(&mut self, code: KeyCode) {
+        let Some(p) = &mut self.demo else { return };
+        match code {
+            KeyCode::Esc => self.quit = true,
+            KeyCode::Char(' ') => p.paused = !p.paused,
+            KeyCode::Char(c @ ('1' | '2' | '4')) => p.speed = c as u8 - b'0',
+            KeyCode::Char(c) if latin(c) == 'r' => {
+                if let Some(mut p) = self.demo.take() {
+                    p.rewind();
+                    self.watch(p);
+                }
+            }
+            KeyCode::Char(c) if latin(c) == 'z' => self.profile.near = !self.profile.near,
+            KeyCode::Char(c) if latin(c) == 'm' => self.profile.minimap = !self.profile.minimap,
+            _ => {}
+        }
+    }
+
     fn say(&mut self, text: impl Into<String>) {
         self.notice = Some((Instant::now(), text.into()));
     }
@@ -307,6 +359,9 @@ impl App {
         if self.notice.as_ref().is_some_and(|(t, _)| t.elapsed() > Duration::from_secs(6)) {
             self.notice = None;
         }
+        if self.demo.is_some() {
+            return self.play_demo(now);
+        }
         if self.conn.is_none() {
             self.finder.poll();
             self.try_rejoin(now);
@@ -345,7 +400,7 @@ impl App {
                 m.seq = m.seq.wrapping_add(1);
                 let seq = m.seq;
                 if let Some(map) = &m.map {
-                    m.smooth.input(m.born.elapsed().as_secs_f64(), map, seq, state.0);
+                    m.smooth.input(m.now(), map, seq, state.0);
                 }
                 self.send(ClientMsg::Input { seq, dir: state.0, fire: state.1 });
             }
@@ -455,6 +510,7 @@ impl App {
                     seq: 0,
                     smooth: Smooth::new(self.me, 0.0),
                     born: Instant::now(),
+                    clock: None,
                 }));
             }
             ServerMsg::LeftRoom => {
@@ -507,6 +563,12 @@ impl App {
         if let Some(page) = self.help {
             if k.kind != KeyEventKind::Release {
                 self.help_key(page, k.code);
+            }
+            return;
+        }
+        if self.demo.is_some() {
+            if k.kind == KeyEventKind::Press {
+                self.demo_key(k.code);
             }
             return;
         }
@@ -833,9 +895,15 @@ fn edit(s: &mut String, code: KeyCode, max: usize) {
 }
 
 impl Match {
+    fn now(&self) -> f64 {
+        self.clock.unwrap_or(self.born.elapsed().as_secs_f64())
+    }
+
     fn compose(&mut self) {
         let Some(map) = &self.map else { return };
-        if let Some((frame, fx)) = self.smooth.frame(self.born.elapsed().as_secs_f64(), map) {
+        if let Some((frame, fx)) =
+            self.smooth.frame(self.clock.unwrap_or(self.born.elapsed().as_secs_f64()), map)
+        {
             let now = Instant::now();
             self.fx.extend(fx.into_iter().map(|f| (now, f)));
             (self.snap, self.tanks, self.cam) = (Some(frame.snap), frame.tanks, frame.cam);
@@ -892,7 +960,12 @@ impl Match {
                     }
                 }
                 if let Some(map) = &self.map {
-                    self.smooth.snapshot(self.born.elapsed().as_secs_f64(), map, ack, s);
+                    self.smooth.snapshot(
+                        self.clock.unwrap_or(self.born.elapsed().as_secs_f64()),
+                        map,
+                        ack,
+                        s,
+                    );
                 }
             }
             ServerMsg::Roster(mut r) => {

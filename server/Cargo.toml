@@ -3,6 +3,10 @@ name = "tanks-server"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# Среда для обучения нейробота, см. train/.
+gym = []
+
 [dependencies]
 protocol.workspace = true
 update.workspace = true

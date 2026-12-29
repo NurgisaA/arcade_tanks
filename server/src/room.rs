@@ -294,44 +294,35 @@ impl Room {
                 self.hub.store.add(name, stat);
             }
         };
-        let feed = match e {
-            Event::RoundStart => FeedEvent::RoundStart,
+        let feed = self.game.feed(&e);
+        match e {
             Event::Kill { killer, victim } => {
                 if let (Some(k), Some(v)) = (killer.and_then(human), human(victim)) {
                     add(k, Stat::Kill);
                     add(v, Stat::Death);
                 }
-                FeedEvent::Kill { killer: killer.map(|k| self.game.name(k)), victim: self.game.name(victim) }
             }
-            Event::FlagTaken { by, flag } => FeedEvent::FlagTaken { by: self.game.name(by), flag },
-            Event::FlagDropped { flag } => FeedEvent::FlagDropped { flag },
-            Event::FlagReturned { flag } => FeedEvent::FlagReturned { flag },
-            Event::FlagCaptured { by, flag } => {
+            Event::FlagCaptured { by, .. } => {
                 if let (Some(p), true) = (human(by), self.game.has_human_enemy(by)) {
                     add(p, Stat::Capture);
                 }
-                FeedEvent::FlagCaptured { by: self.game.name(by), flag }
             }
-            Event::PointTaken { by, point, team, first } => {
+            Event::PointTaken { by, first, .. } => {
                 if let (Some(p), true) = (human(by), first && self.game.has_human_enemy(by)) {
                     add(p, Stat::Point);
                 }
-                FeedEvent::PointTaken { by: self.game.name(by), point, team }
             }
-            Event::PointLost { point, team } => FeedEvent::PointLost { point, team },
             Event::Call { by, call, pos } => {
                 let bytes = pack(&ServerMsg::Call { id: by, call, x: pos.0 as i16, y: pos.1 as i16 });
                 let team = self.game.team(by);
                 for p in self.peers.values().filter(|p| self.game.team(p.id) == team) {
                     p.send_raw(bytes.clone());
                 }
-                return;
             }
             Event::Denied { id, why } => {
                 if let Some(p) = self.peers.get(&id) {
                     p.send(&ServerMsg::Notice(why.into()));
                 }
-                return;
             }
             Event::RoundEnd { winners, participants } => {
                 for id in participants {
@@ -342,9 +333,11 @@ impl Room {
                         }
                     }
                 }
-                return;
             }
-        };
-        self.broadcast(&ServerMsg::Feed(feed));
+            _ => {}
+        }
+        if let Some(feed) = feed {
+            self.broadcast(&ServerMsg::Feed(feed));
+        }
     }
 }

@@ -1,0 +1,11 @@
+[package]
+name = "tanks-gym"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+protocol.workspace = true
+tanks-server = { path = "../../server", features = ["gym"] }

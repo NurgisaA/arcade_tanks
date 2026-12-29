@@ -491,7 +491,20 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
     keys.extend([("Q", "класс"), ("Z", "зум"), ("M", "карта")]);
     keys.extend((!narrow).then_some(exit));
     keys.extend([("?", "помощь"), ("1-6", "реакции")]);
-    hints(f, foot, &keys);
+    if let Some(p) = &app.demo {
+        let clock = |t: f64| format!("{}:{:02}", t as u32 / 60, t as u32 % 60);
+        let state = match (p.ended(), p.paused) {
+            (true, _) => "конец ".into(),
+            (_, true) => "пауза ".into(),
+            _ => format!("×{} ", p.speed),
+        } + &format!("{} из {}", clock(p.time().min(p.length())), clock(p.length()));
+        let play = if p.paused { "дальше" } else { "пауза" };
+        let keys = [("Пробел", play), ("1 2 4", "скорость"), ("R", "сначала"), ("Z", "зум")];
+        let rest = [("M", "карта"), ("Esc", "выйти"), ("Запись", state.as_str())];
+        hints(f, foot, &[&keys[..], &rest].concat());
+    } else {
+        hints(f, foot, &keys);
+    }
 
     let Some(s) = &m.snap else {
         f.render_widget(Paragraph::new(paint("Загрузка…", DIM)).centered(), top);

@@ -703,6 +703,32 @@ pub enum ServerMsg {
 
 // ---------------------------------------------------------------- кадры
 
+/// Запись боя глазами одного танка: такт и что сервер прислал бы игроку.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Demo {
+    pub version: u16,
+    pub title: String,
+    pub mode: Mode,
+    /// Чьими глазами снято.
+    pub me: u32,
+    pub frames: Vec<(u32, ServerMsg)>,
+}
+
+impl Demo {
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
+        postcard::to_stdvec(self).map_err(bad_data)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
+        // Версия записана первой: старую запись узнаём до разбора остального.
+        let (version, _) = postcard::take_from_bytes::<u16>(bytes).map_err(bad_data)?;
+        if version != VERSION {
+            return Err(bad_data("запись сделана другой версией игры"));
+        }
+        postcard::from_bytes(bytes).map_err(bad_data)
+    }
+}
+
 /// Кадр: длина (u16 LE) и тело в формате postcard.
 pub fn encode<T: Serialize>(msg: &T) -> io::Result<Vec<u8>> {
     let body = postcard::to_stdvec(msg).map_err(bad_data)?;

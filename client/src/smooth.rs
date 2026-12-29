@@ -299,7 +299,8 @@ impl Smooth {
             }
         } else {
             let (from, to) = (&a.you, &b.you);
-            if !from.alive && near(from.cam_x, from.cam_y, to.cam_x, to.cam_y) {
+            // За чужим танком (в записи `me` — ноль) камера едет плавно.
+            if (!from.alive || self.me == 0) && near(from.cam_x, from.cam_y, to.cam_x, to.cam_y) {
                 let mid = |p: i16, q: i16| lerp(p as f32, q as f32, t) - half;
                 cam = (mid(from.cam_x, to.cam_x), mid(from.cam_y, to.cam_y));
             }

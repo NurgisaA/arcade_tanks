@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["protocol", "server", "client", "update"]
+members = ["protocol", "server", "client", "update", "train/gym"]
+# Среда обучения собирается отдельно: cargo build --release -p tanks-gym
+default-members = ["protocol", "server", "client", "update"]
 
 [workspace.package]
 version = "0.2.0"

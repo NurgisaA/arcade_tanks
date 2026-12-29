@@ -1,5 +1,6 @@
 mod app;
 mod controls;
+mod demo;
 mod fog;
 mod help;
 mod net;
@@ -31,6 +32,7 @@ const HELP: &str = "\
 Использование: tanks [адрес[:порт][#код сервера]] [--name ИМЯ]
                tanks --solo [--skill easy|normal|hard]
                                  игра с ботами без отдельного сервера
+               tanks --demo ФАЙЛ просмотр записи боя
                --no-update-check не проверять новую версию на GitHub
                --version         показать версию
 
@@ -43,6 +45,7 @@ fn main() -> io::Result<()> {
     let mut auto = false;
     let mut want_solo = false;
     let mut updates = true;
+    let mut player = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -57,6 +60,16 @@ fn main() -> io::Result<()> {
             "--no-update-check" => updates = false,
             "--name" => profile.name = args.next().unwrap_or_default(),
             "--solo" => want_solo = true,
+            "--demo" => {
+                let path = args.next().unwrap_or_default();
+                match demo::Player::open(&path) {
+                    Ok(p) => player = Some(p),
+                    Err(e) => {
+                        eprintln!("Не удалось открыть запись {path}: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            }
             "--skill" => match args.next().unwrap_or_default().parse() {
                 Ok(s) => profile.skill = s,
                 Err(e) => {
@@ -104,6 +117,9 @@ fn main() -> io::Result<()> {
     app.updates = updates.then(update::check);
     if auto && protocol::valid_name(&app.profile.name) {
         app.connecting = Some(app.profile.address.clone());
+    }
+    if let Some(p) = player {
+        app.watch(p);
     }
     let result = run(&mut terminal, &mut app);
     if enhanced {
