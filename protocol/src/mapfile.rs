@@ -3,6 +3,7 @@
 //! Проверка общая: клиент предупреждает автора заранее, а сервер повторяет её
 //! для всего, что прислали по сети.
 
+use crate::motion::Ground;
 use crate::{clean_text, Mode, Tile, POINT_RADIUS, TILE};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -18,6 +19,8 @@ const POINT_GAP: i32 = 10;
 const BASE_GAP: i32 = 8;
 /// С такой площади случайные места получают пять точек вместо трёх.
 const BIG_AREA: i32 = 4000;
+/// Клеток в одной зоне появления.
+pub const MAX_SPAWNS: usize = 200;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct MapData {
@@ -30,6 +33,10 @@ pub struct MapData {
     /// Контрольные точки: ни одной, три или пять. Координаты — в половинах
     /// клетки, чтобы средняя точка могла стоять ровно посередине карты.
     pub points: Vec<(u16, u16)>,
+    /// Какие клетки подняты; пусто — карта плоская.
+    pub high: Vec<bool>,
+    /// Клетки появления: красных, синих и общие (для режимов без команд).
+    pub spawns: [Vec<(u16, u16)>; 3],
 }
 
 /// Размер случайной карты.
@@ -104,14 +111,19 @@ impl MapData {
     pub fn parse(text: &str, default_name: &str) -> Result<Self, String> {
         let mut name = default_name.to_string();
         let mut rows: Vec<Vec<char>> = vec![];
+        let mut relief: Option<Vec<Vec<char>>> = None;
         for line in text.lines() {
             let line = line.trim_end();
             if line.starts_with(';') || (rows.is_empty() && line.is_empty()) {
                 continue;
             }
+            if line == "high:" && relief.is_none() {
+                relief = Some(vec![]);
+                continue;
+            }
             match line.strip_prefix("name:") {
                 Some(n) if rows.is_empty() => name = n.to_string(),
-                _ => rows.push(line.chars().collect()),
+                _ => relief.as_mut().unwrap_or(&mut rows).push(line.chars().collect()),
             }
         }
         while rows.last().is_some_and(Vec::is_empty) {
@@ -124,6 +136,7 @@ impl MapData {
         let mut tiles = Vec::with_capacity(w * rows.len());
         let (mut red, mut blue) = (vec![], vec![]);
         let mut marks: [Vec<(u16, u16)>; MAX_POINTS] = Default::default();
+        let mut spawns: [Vec<(u16, u16)>; 3] = Default::default();
         for (y, row) in rows.iter().enumerate() {
             for x in 0..w {
                 tiles.push(match row.get(x).copied().unwrap_or('.') {
@@ -132,6 +145,19 @@ impl MapData {
                     '@' => Tile::Steel,
                     '~' => Tile::Water,
                     '*' => Tile::Bush,
+                    '=' => Tile::Road,
+                    ',' => Tile::Mud,
+                    '/' => Tile::Ramp,
+                    'o' => Tile::Barrel,
+                    '+' => Tile::Repair,
+                    'x' => Tile::PortalA,
+                    'y' => Tile::PortalB,
+                    'z' => Tile::PortalC,
+                    c @ ('r' | 'b' | 's') => {
+                        let zone = "rbs".find(c).unwrap();
+                        spawns[zone].push((x as u16, y as u16));
+                        Tile::Floor
+                    }
                     c @ ('R' | 'B') => {
                         let list = if c == 'R' { &mut red } else { &mut blue };
                         list.push((x as u16, y as u16));
@@ -165,7 +191,26 @@ impl MapData {
             points.push((x0 + x1, y0 + y1));
         }
         let (name, h) = (clean_text(&name, MAX_MAP_NAME), rows.len() as u16);
-        let map = Self { name, w: w as u16, h, tiles, bases, points };
+        let mut high = vec![];
+        if let Some(mut relief) = relief {
+            while relief.last().is_some_and(Vec::is_empty) {
+                relief.pop();
+            }
+            if relief.len() > h as usize || relief.iter().any(|r| r.len() > w) {
+                return Err("слой high: больше самой карты".into());
+            }
+            for (y, x) in (0..h as usize).flat_map(|y| (0..w).map(move |x| (y, x))) {
+                high.push(match relief.get(y).and_then(|r| r.get(x)).copied().unwrap_or('.') {
+                    '^' => true,
+                    '.' | ' ' => false,
+                    c => return Err(format!("слой high:, строка {}: непонятный знак «{c}»", y + 1)),
+                });
+            }
+            if !high.contains(&true) {
+                high.clear();
+            }
+        }
+        let map = Self { name, w: w as u16, h, tiles, bases, points, high, spawns };
         map.validate()?;
         Ok(map)
     }
@@ -180,6 +225,14 @@ impl MapData {
         }
         if self.name.is_empty() || self.name != clean_text(&self.name, MAX_MAP_NAME) {
             return Err("недопустимое название карты".into());
+        }
+        if !self.high.is_empty() && self.high.len() != self.tiles.len() {
+            return Err("слой высот не совпадает с размером".into());
+        }
+        for (portal, sign) in [(Tile::PortalA, 'x'), (Tile::PortalB, 'y'), (Tile::PortalC, 'z')] {
+            if !matches!(self.tiles.iter().filter(|t| **t == portal).count(), 0 | 2) {
+                return Err(format!("порталов «{sign}» должно быть ровно два"));
+            }
         }
         let reach = self.reachable();
         if reach.iter().filter(|r| **r).count() < MIN_OPEN {
@@ -198,6 +251,18 @@ impl MapData {
                 if !ok {
                     return Err("от одной базы нельзя доехать до другой".into());
                 }
+            }
+        }
+        if self.spawns[0].is_empty() != self.spawns[1].is_empty() {
+            return Err("зоны появления нужны обеим командам: r и b".into());
+        }
+        if self.spawns.iter().any(|z| z.len() > MAX_SPAWNS) {
+            return Err(format!("в зоне появления больше {MAX_SPAWNS} клеток"));
+        }
+        for &(x, y) in self.spawns.iter().flatten() {
+            let i = y as usize * w + x as usize;
+            if x >= self.w || y >= self.h || !reach[i] || self.tiles[i] != Tile::Floor {
+                return Err(format!("из зоны появления не выехать: столбец {}, строка {}", x + 1, y + 1));
             }
         }
         if !matches!(self.points.len(), 0 | 3 | MAX_POINTS) {
@@ -259,8 +324,9 @@ impl MapData {
         let same = |f: &(bool, bool)| {
             let tile = |x: i32, y: i32| self.tiles[(y * w + x) as usize];
             let twin = |x, y| image(*f, (2 * x, 2 * y));
+            let cell = |x, y| (tile(x, y), self.high(x, y));
             (self.bases.is_none() || image(*f, homes[0]) == homes[1])
-                && (0..h).all(|y| (0..w).all(|x| tile(x, y) == tile(twin(x, y).0 / 2, twin(x, y).1 / 2)))
+                && (0..h).all(|y| (0..w).all(|x| cell(x, y) == cell(twin(x, y).0 / 2, twin(x, y).1 / 2)))
         };
         let flip = flips.into_iter().find(same).unwrap_or(flips[0]);
         let ways = homes.map(|(x, y)| self.distances(&reach, (x / 2, y / 2)));
@@ -322,10 +388,8 @@ impl MapData {
         let mut queue = std::collections::VecDeque::from_iter(start);
         queue.iter().for_each(|i| dist[*i] = Some(0));
         while let Some(i) = queue.pop_front() {
-            let (x, y) = cell(i);
-            for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
-                let j = (ny * w + nx) as usize;
-                if (0..w).contains(&nx) && ny >= 0 && j < reach.len() && reach[j] && dist[j].is_none() {
+            for j in self.links(i) {
+                if reach[j] && dist[j].is_none() {
                     dist[j] = dist[i].map(|d| d + 1);
                     queue.push_back(j);
                 }
@@ -334,11 +398,26 @@ impl MapData {
         dist
     }
 
+    /// Соседние клетки, куда не мешает проехать обрыв, и второй конец портала.
+    fn links(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        let w = self.w as i32;
+        let (x, y) = (i as i32 % w, i as i32 / w);
+        let near = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)].into_iter().filter(move |&(nx, ny)| {
+            (0..w).contains(&nx) && (0..self.h as i32).contains(&ny) && self.level((x, y), (nx, ny))
+        });
+        near.map(move |(nx, ny)| (ny * w + nx) as usize).chain(self.portal_exit(i))
+    }
+
+    pub fn portal_exit(&self, i: usize) -> Option<usize> {
+        let t = self.tiles[i];
+        t.is_portal().then(|| (0..self.tiles.len()).find(|j| *j != i && self.tiles[*j] == t))?
+    }
+
     /// Самая большая связная область. Кирпич проходим: его можно прострелить.
     /// Появляются танки и предметы только в ней. Размеры должны быть верны.
     pub fn reachable(&self) -> Vec<bool> {
-        let (w, n) = (self.w as usize, self.tiles.len());
-        let open = |i: usize| !matches!(self.tiles[i], Tile::Steel | Tile::Water);
+        let n = self.tiles.len();
+        let open = |i: usize| self.tiles[i].open();
         let mut area = vec![0usize; n];
         let (mut best, mut best_size) = (0, 0);
         for start in 0..n {
@@ -350,14 +429,7 @@ impl MapData {
             area[start] = id;
             while let Some(i) = stack.pop() {
                 size += 1;
-                let x = i % w;
-                let near = [
-                    (x > 0).then(|| i - 1),
-                    (x + 1 < w).then_some(i + 1),
-                    i.checked_sub(w),
-                    Some(i + w).filter(|j| *j < n),
-                ];
-                for j in near.into_iter().flatten() {
+                for j in self.links(i) {
                     if area[j] == 0 && open(j) {
                         area[j] = id;
                         stack.push(j);
@@ -532,5 +604,47 @@ mod tests {
         // Проходим только узкий извилистый коридор.
         let maze = field(|x, y| if y % 2 == 0 || x == if y % 4 == 1 { 0 } else { 19 } { '.' } else { '@' });
         assert!(!MapData::parse(&maze, "x").unwrap().points_or_auto().is_empty());
+    }
+
+    #[test]
+    fn heights_zones_and_special_tiles_are_parsed() {
+        let sign = |x, y| match (x, y) {
+            (1, 1) => 'r',
+            (18, 12) => 'b',
+            (9, 6) => 's',
+            (5, 5) => '/',
+            (3, 3) | (16, 10) => 'x',
+            (4, 9) => 'o',
+            (5, 9) => '+',
+            (6, 9) => '=',
+            (7, 9) => ',',
+            _ => '.',
+        };
+        let flat = field(sign);
+        let relief: String = field(|x, _| if x > 5 { '^' } else { '.' });
+        let m = MapData::parse(&format!("{flat}high:\n{relief}"), "x").unwrap();
+        assert_eq!(m.spawns, [vec![(1, 1)], vec![(18, 12)], vec![(9, 6)]]);
+        assert!(m.high(6, 0) && !m.high(5, 0));
+        assert_eq!(m.portal_exit(3 * 20 + 3), Some(10 * 20 + 16));
+        let kinds: Vec<Tile> = (4..8).map(|x| m.tile(x, 9)).collect();
+        assert_eq!(kinds, [Tile::Barrel, Tile::Repair, Tile::Road, Tile::Mud]);
+        assert!(MapData::parse(&flat, "x").unwrap().high.is_empty());
+
+        let err = |f: &dyn Fn(usize, usize) -> char, relief: &str| {
+            MapData::parse(&format!("{}{relief}", field(f)), "x").unwrap_err()
+        };
+        assert!(err(&|x, y| if (x, y) == (3, 3) { 'x' } else { '.' }, "").contains("ровно два"));
+        assert!(err(&|x, y| if (x, y) == (3, 3) { 'r' } else { '.' }, "").contains("обеим"));
+        assert!(err(&|_, _| 's', "").contains("больше 200"));
+        assert!(err(&|_, _| '.', "high:\n?").contains("непонятный"));
+        // Без пандуса базы на разных высотах не связаны.
+        let bases = |x, y| match (x, y) {
+            (1, 1) => 'R',
+            (18, 12) => 'B',
+            _ => '.',
+        };
+        assert!(err(&bases, &format!("high:\n{relief}")).contains("доехать"));
+        assert!(MapData { high: vec![true; 3], ..m.clone() }.validate().is_err());
+        assert!(MapData { spawns: [vec![(500, 1)], vec![(1, 1)], vec![]], ..m }.validate().is_err());
     }
 }

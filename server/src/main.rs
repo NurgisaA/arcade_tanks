@@ -15,7 +15,22 @@ const HELP: &str = "\
   --max-players N     предел одновременных подключений (200)
   --no-discovery      не отвечать на поиск в локальной сети
   --no-update-check   не проверять новую версию на GitHub
+  --check-map ФАЙЛ    проверить карту и выйти
   --version           показать версию";
+
+fn check_map(path: &str) -> ! {
+    let map = std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|text| protocol::MapData::parse(&text, "Без названия"));
+    match map {
+        Ok(m) => println!("«{}» {}×{}: всё верно", m.name, m.w, m.h),
+        Err(e) => {
+            eprintln!("Ошибка: {e}");
+            exit(1);
+        }
+    }
+    exit(0)
+}
 
 /// Настройки и нужно ли проверять обновления.
 fn parse() -> Result<(Config, bool), String> {
@@ -34,6 +49,7 @@ fn parse() -> Result<(Config, bool), String> {
             "--skill" => cfg.skill = value()?.parse().map_err(|e| format!("{a}: {e}"))?,
             "--max-players" => cfg.max_players = value()?.parse().map_err(|_| bad(()))?,
             "--no-discovery" => cfg.discovery = false,
+            "--check-map" => check_map(&value()?),
             "--no-update-check" => updates = false,
             "-V" | "--version" => {
                 println!("tanks-server {}", update::CURRENT);

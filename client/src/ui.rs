@@ -35,7 +35,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     if let Some(page) = app.help {
         let mode = if let Screen::Game(m) = &app.screen { Some(m.mode) } else { None };
-        help::draw(f, page, mode, app.controls.releases, !app.profile.tips_off);
+        let tick = (app.started.elapsed().as_millis() / 33) as u32;
+        help::draw(f, page, mode, app.controls.releases, !app.profile.tips_off, tick);
     }
     if let Some((_, text)) = &app.notice {
         let len = text.chars().count() as u16;

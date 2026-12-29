@@ -12,7 +12,7 @@ mod mapfile;
 pub mod motion;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -21,7 +21,7 @@ pub const TILE: i32 = 5;
 pub const TANK: i32 = 5;
 
 /// Предел кадра от клиента: самое крупное сообщение — своя карта.
-pub const MAX_CLIENT_FRAME: usize = 12 * 1024;
+pub const MAX_CLIENT_FRAME: usize = 24 * 1024;
 pub const MAX_CHAT: usize = 120;
 pub const MIN_NAME: usize = 2;
 pub const MAX_NAME: usize = 12;
@@ -106,14 +106,34 @@ pub enum Tile {
     Steel,
     Water,
     Bush,
+    /// По дороге быстрее, по грязи медленнее.
+    Road,
+    Mud,
+    /// Соединяет низину с высотой.
+    Ramp,
+    /// Взрывается от попадания.
+    Barrel,
+    /// Чинит стоящий танк.
+    Repair,
+    /// Парные порталы: заехал в один — выехал из другого.
+    PortalA,
+    PortalB,
+    PortalC,
 }
 
 impl Tile {
     pub fn blocks_tank(self) -> bool {
-        !matches!(self, Tile::Floor | Tile::Bush)
+        self.blocks_bullet() || self == Tile::Water
     }
     pub fn blocks_bullet(self) -> bool {
-        matches!(self, Tile::Brick | Tile::CrackedBrick | Tile::Steel)
+        matches!(self, Tile::Brick | Tile::CrackedBrick | Tile::Steel | Tile::Barrel)
+    }
+    pub fn is_portal(self) -> bool {
+        matches!(self, Tile::PortalA | Tile::PortalB | Tile::PortalC)
+    }
+    /// Можно ли сюда доехать, хотя бы прострелив кирпич. Бочку объезжают.
+    pub fn open(self) -> bool {
+        !matches!(self, Tile::Steel | Tile::Water | Tile::Barrel)
     }
 }
 

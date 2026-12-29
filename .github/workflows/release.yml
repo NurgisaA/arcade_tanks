@@ -37,8 +37,8 @@ jobs:
           # musl: программа не зависит от системных библиотек дистрибутива.
           - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
-          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+          - { name: macos-arm64, os: macos-15-intel, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin }
           - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
     defaults:
       run:
@@ -58,6 +58,7 @@ jobs:
         run: |
           mkdir "$PACKAGE"
           cp -r maps README.md "$PACKAGE/"
+          mkdir "$PACKAGE/editor" && cp editor/index.html "$PACKAGE/editor/"
           if [ "$RUNNER_OS" = Windows ]; then
             cp "target/$TARGET/release/tanks.exe" "target/$TARGET/release/tanks-server.exe" "$PACKAGE/"
             7z a "$PACKAGE.zip" "$PACKAGE"
@@ -66,8 +67,8 @@ jobs:
             tar czf "$PACKAGE.tar.gz" "$PACKAGE"
           fi
       - name: Собранное запускается
-        # Intel-сборку на ARM-маке запускает Rosetta, а её на раннере может не быть.
-        if: matrix.name != 'macos-x86_64'
+        # Сборку для ARM Intel-машина запустить не может.
+        if: matrix.name != 'macos-arm64'
         run: |
           "$PACKAGE/tanks" --version
           "$PACKAGE/tanks-server" --version

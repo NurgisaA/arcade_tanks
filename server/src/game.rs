@@ -4,6 +4,7 @@
 //! (один такт). Скорость, перезарядка, попадания и счёт считаются здесь.
 
 use crate::map::Map;
+use protocol::motion::{Flight, Ground};
 use protocol::*;
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use std::sync::{Arc, RwLock};
@@ -21,6 +22,8 @@ use fort::Kit;
 #[path = "calls.rs"]
 mod calls;
 use calls::Call;
+#[path = "terrain.rs"]
+mod terrain;
 
 const SEC: u32 = TICK_RATE;
 const BOT_ID: u32 = 1 << 31;
@@ -134,6 +137,10 @@ struct Tank {
     protection: u32,
     reveal: u32,
     respawn: u32,
+    /// Только что вышел из портала: обратно — лишь съехав с него.
+    ported: bool,
+    /// Тактов на ремонтной клетке.
+    mend: u32,
     /// Сколько тактов хозяин без связи; `None` — на месте.
     away: Option<u32>,
     kit: Kit,
@@ -188,6 +195,7 @@ struct Bullet {
     speed: i32,
     /// Сколько пикселей ещё пролетит.
     range: i32,
+    flight: Flight,
     gone: bool,
 }
 
@@ -413,6 +421,8 @@ impl Game {
             protection: 0,
             reveal: 0,
             respawn: 0,
+            ported: false,
+            mend: 0,
             away: None,
             kit: Kit::new(self.mode),
             watching: None,
@@ -665,45 +675,14 @@ impl Game {
     // ------------------------------------------------------------ танки
 
     fn spawn(&mut self, i: usize) {
-        let (id, team) = (self.tanks[i].id, self.tanks[i].team);
-        let mut best = None;
-        let mut candidates = 0;
-        for attempt in 0..600 {
-            let (tx, ty) = (self.rng.gen_range(0..self.map.w), self.rng.gen_range(0..self.map.h));
-            // Команда появляется у своей базы; если там тесно — где получится.
-            if let (Some(own), true) = (team.index(), attempt < 400) {
-                let dist = |(bx, by): (i32, i32)| (bx - tx).abs() + (by - ty).abs();
-                if dist(self.map.bases[own]) * 2 > dist(self.map.bases[1 - own]) {
-                    continue;
-                }
-            }
-            let (x, y) = (tx * TILE, ty * TILE);
-            let free = self.map.reachable(tx, ty) && self.map.tank_fits(x, y);
-            // Не прямо в круге точки: иначе её было бы не отбить.
-            let on_point = self.points.iter().any(|p| p.covers((x + TANK / 2, y + TANK / 2)));
-            if !free || on_point || self.tanks.iter().any(|t| t.alive && t.overlaps(x, y)) {
-                continue;
-            }
-            let danger = self
-                .tanks
-                .iter()
-                .filter(|t| t.alive && t.enemy_of(id, team))
-                .map(|t| (t.x - x).abs() + (t.y - y).abs())
-                .min()
-                .unwrap_or(i32::MAX);
-            if best.is_none_or(|(d, _, _)| danger > d) {
-                best = Some((danger, x, y));
-            }
-            candidates += 1;
-            if candidates == 8 {
-                break;
-            }
-        }
+        let place = self.spawn_place(i);
         let t = &mut self.tanks[i];
-        let Some((_, x, y)) = best else {
+        let team = t.team;
+        let Some((x, y)) = place else {
             t.respawn = SEC; // тесно — попробуем через секунду
             return;
         };
+        (t.ported, t.mend) = (false, 0);
         (t.x, t.y, t.acc) = (x, y, 0);
         t.dir = if team == Team::Blue { Dir::Left } else { Dir::Right };
         t.class = t.next_class;
@@ -747,12 +726,13 @@ impl Game {
         let turn = t.turn.take();
         if let Some(d) = t.want.or(turn) {
             t.dir = d;
-            t.acc += motion::speed(t.class, t.has(PickupKind::Speed), carrying);
+            t.acc += motion::speed(t.class, t.has(PickupKind::Speed), carrying, self.map.under((t.x, t.y)));
             while self.tanks[i].acc >= motion::SUBPIXEL {
                 self.tanks[i].acc -= motion::SUBPIXEL;
                 self.move_one(i, d);
             }
         }
+        self.terrain_tick(i);
 
         let t = &mut self.tanks[i];
         let trigger = std::mem::take(&mut t.trigger);
@@ -771,6 +751,7 @@ impl Game {
                 pierce: t.has(PickupKind::Pierce),
                 speed: stats.bullet_speed,
                 range: stats.range,
+                flight: Flight::new(&self.map, (cx.div_euclid(TILE), cy.div_euclid(TILE))),
                 gone: false,
             });
         }
@@ -789,6 +770,7 @@ impl Game {
             return;
         }
         t.kit.site = None; // попадание срывает стройку
+        t.mend = 0;
         if from.is_some() && t.shield {
             t.shield = false;
             return;
@@ -836,9 +818,18 @@ impl Game {
             (b.x, b.y) = (b.x + dx, b.y + dy);
             let (tx, ty) = (b.x.div_euclid(TILE), b.y.div_euclid(TILE));
             let tile = self.map.tile(tx, ty);
+            if !b.flight.enter(&self.map, (tx, ty)) {
+                b.gone = true;
+                self.add_fx(FxKind::Hit, b.x - dx, b.y - dy);
+                continue;
+            }
             if tile.blocks_bullet() {
                 b.gone = true;
                 self.add_fx(FxKind::Hit, b.x - dx, b.y - dy);
+                if let (Tile::Barrel, Some(at)) = (tile, self.map.index(tx, ty)) {
+                    self.explode(at, b.owner, b.team);
+                    continue;
+                }
                 let next = match tile {
                     _ if b.pierce => Tile::Floor,
                     Tile::Brick if b.damage == 1 => Tile::CrackedBrick,

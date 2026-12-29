@@ -1211,6 +1211,7 @@ fn dodging_leaves_the_line_of_fire() {
         pierce: false,
         speed: 2,
         range: 60,
+        flight: Flight::new(&Map::empty(20, 20), (0, 0)),
         gone: false,
     };
     g.bullets.push(shot(cx + 18, cy + 1, Dir::Left));
@@ -1228,4 +1229,138 @@ fn dodging_leaves_the_line_of_fire() {
     g.bullets = vec![shot(cx + 18, cy, Dir::Left)];
     g.tanks[i].cooldown = 0;
     assert_eq!(g.bot_dodge(tank(&g, 1), 20), None);
+}
+
+/// Дуэль на карте с высотой справа от столбца 10 и пандусом в строке 10.
+fn duel_on_a_cliff() -> Game {
+    let mut g = duel(Mode::Ffa);
+    g.map.high = (0..g.map.w * g.map.h).map(|i| i % g.map.w >= 10).collect();
+    g.map.set(9, 10, Tile::Ramp);
+    g
+}
+
+#[test]
+fn high_ground_is_reached_by_ramps_and_covers_from_below() {
+    let mut g = duel_on_a_cliff();
+    place(&mut g, 1, 30, 25, Dir::Right);
+    place(&mut g, 2, 75, 25, Dir::Left);
+    g.input(1, Some(Dir::Right), true);
+    (0..60).for_each(|_| g.step());
+    assert_eq!((tank(&g, 1).x, tank(&g, 2).hp), (45, 4), "ни въехать, ни дострелить");
+    g.input(1, None, false);
+    g.input(2, None, true);
+    (0..60).for_each(|_| g.step());
+    assert!(tank(&g, 1).hp < 4, "сверху вниз — можно");
+    // К краю высоты снизу достаёт.
+    let mut g = duel_on_a_cliff();
+    place(&mut g, 1, 30, 25, Dir::Right);
+    place(&mut g, 2, 50, 25, Dir::Left);
+    g.input(1, None, true);
+    (0..40).for_each(|_| g.step());
+    assert!(tank(&g, 2).hp < 4);
+    // Путь ведёт через пандус.
+    let (mut p, mut ramp) = ((5, 5), false);
+    while p != (15, 5) {
+        p = g.map.next_step(p, (15, 5)).unwrap();
+        ramp |= p == (9, 10);
+    }
+    assert!(ramp);
+}
+
+#[test]
+fn portals_move_tanks_once() {
+    let mut g = duel(Mode::Ffa);
+    let (w, h) = (g.map.w as u16, g.map.h as u16);
+    let mut tiles = g.map.tiles.clone();
+    tiles[5 * w as usize + 5] = Tile::PortalA;
+    tiles[15 * w as usize + 20] = Tile::PortalA;
+    g.map = Map::from_data(&MapData { name: "x".into(), w, h, tiles, ..Default::default() });
+    place(&mut g, 1, 15, 25, Dir::Right);
+    place(&mut g, 2, 10, 100, Dir::Right);
+    g.input(1, Some(Dir::Right), false);
+    (0..30).for_each(|_| g.step());
+    assert!(tank(&g, 1).x >= 100 && tank(&g, 1).y == 75, "вышел у второго и поехал дальше");
+    // Постоял на выходе — обратно не затянуло.
+    place(&mut g, 1, 25, 25, Dir::Right);
+    g.tanks[0].ported = false;
+    g.input(1, None, false);
+    (0..30).for_each(|_| g.step());
+    assert_eq!((tank(&g, 1).x, tank(&g, 1).y), (100, 75));
+    // Двое навстречу меняются местами, а не ждут друг друга вечно.
+    place(&mut g, 2, 25, 25, Dir::Left);
+    (g.tanks[0].ported, g.tanks[1].ported) = (false, false);
+    g.step();
+    assert_eq!((tank(&g, 1).x, tank(&g, 2).x), (25, 100));
+    assert_eq!(g.map.next_step((5, 5), (21, 15)), Some((20, 15)), "боты знают короткий путь");
+}
+
+#[test]
+fn barrels_hurt_enemies_and_chain() {
+    let mut g = duel(Mode::Ffa);
+    for x in [10, 11] {
+        g.map.set(x, 5, Tile::Barrel);
+    }
+    g.map.set(10, 6, Tile::Brick);
+    place(&mut g, 1, 30, 25, Dir::Right);
+    place(&mut g, 2, 55, 35, Dir::Left);
+    g.input(1, None, true);
+    (0..12).for_each(|_| g.step());
+    assert!([(10, 5), (11, 5), (10, 6)].iter().all(|c| g.map.tile(c.0, c.1) == Tile::Floor));
+    assert!(!tank(&g, 2).alive, "два взрыва по два урона");
+    assert_eq!(tank(&g, 1).kills, 1);
+}
+
+#[test]
+fn repair_tile_heals_a_quiet_tank() {
+    let mut g = duel(Mode::Ffa);
+    g.map.set(5, 5, Tile::Repair);
+    place(&mut g, 1, 25, 25, Dir::Right);
+    place(&mut g, 2, 10, 100, Dir::Right);
+    g.tanks[0].hp = 1;
+    (0..2 * SEC + 1).for_each(|_| g.step());
+    assert_eq!(tank(&g, 1).hp, 2);
+    g.input(1, None, true);
+    (0..4 * SEC).for_each(|_| g.step());
+    assert_eq!(tank(&g, 1).hp, 2, "стреляя, не чинятся");
+}
+
+#[test]
+fn spawn_zones_are_used() {
+    let mut data = Map::empty(40, 30).data();
+    data.spawns =
+        [vec![(3, 3), (4, 3), (5, 3)], vec![(36, 26), (35, 26), (34, 26)], vec![(20, 15), (22, 15)]];
+    for (mode, zones) in [(Mode::Teams, [0, 1]), (Mode::Ffa, [2, 2])] {
+        let mut g = Game::new(mode, 2, MapSource::Fixed(data.clone()), 3);
+        for i in (0..2).cycle().take(40) {
+            g.tanks[i].alive = false;
+            g.spawn(i);
+            let t = &g.tanks[i];
+            let zone = t.team.index().map_or(zones[0], |k| zones[k]);
+            assert!(data.spawns[zone].contains(&((t.x / TILE) as u16, (t.y / TILE) as u16)), "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn teams_return_near_their_points() {
+    let mut g = Game::new(Mode::Control, 6, MapSource::Random(Size::Medium), 4);
+    while g.phase != Phase::Playing {
+        g.step();
+    }
+    let red = g.tanks.iter().position(|t| t.team == Team::Red).unwrap();
+    let last = g.points.len() - 1;
+    (g.points[last].owner, g.points[last].value) = (Some(0), -1500);
+    let c = g.points[last].center();
+    let near = |g: &mut Game| {
+        g.tanks[red].alive = false;
+        g.spawn(red);
+        let (x, y) = g.tanks[red].center();
+        (x - c.0).pow(2) + (y - c.1).pow(2) <= (POINT_RADIUS + 7 * TILE).pow(2)
+    };
+    g.tanks.iter_mut().filter(|t| t.team == Team::Blue).for_each(|t| t.alive = false);
+    assert!((0..20).all(|_| near(&mut g)), "у своей точки");
+    // Рядом враг — там не появляются.
+    let blue = g.tanks.iter().position(|t| t.team == Team::Blue).unwrap();
+    (g.tanks[blue].alive, g.tanks[blue].x, g.tanks[blue].y) = (true, c.0, c.1);
+    assert!((0..20).filter(|_| near(&mut g)).count() <= 2);
 }

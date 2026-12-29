@@ -128,6 +128,8 @@ pub struct App {
     pub tips: Tips,
     /// Открытая страница помощи.
     pub help: Option<usize>,
+    /// Для мерцания рисунков вне боя.
+    pub started: Instant,
     pub notice: Option<(Instant, String)>,
     /// Номер новой версии, если она вышла.
     pub update: Option<String>,
@@ -162,6 +164,7 @@ impl App {
             controls: Controls::new(releases),
             tips: Tips::default(),
             help: None,
+            started: Instant::now(),
             notice: None,
             update: None,
             updates: None,

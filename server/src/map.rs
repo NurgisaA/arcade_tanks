@@ -1,6 +1,7 @@
 //! Карта: генерация, столкновения, поиск пути.
 
-use protocol::{motion, MapData, Tile, TILE};
+use protocol::motion::Ground;
+use protocol::{MapData, Tile, TILE};
 use rand::Rng;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -13,6 +14,12 @@ pub struct Map {
     pub bases: [(i32, i32); 2],
     /// Контрольные точки в половинах клетки (как в `MapData`).
     pub points: Vec<(u16, u16)>,
+    /// Поднятые клетки; пусто — карта плоская.
+    pub high: Vec<bool>,
+    /// Зоны появления: красных, синих и общая.
+    pub spawns: [Vec<(u16, u16)>; 3],
+    /// Парные порталы — номера клеток.
+    portals: Vec<(usize, usize)>,
     /// Клетки, куда можно доехать: только там появляются танки и предметы.
     pub reach: Vec<bool>,
 }
@@ -28,6 +35,9 @@ impl Map {
             tiles: vec![Tile::Floor; n],
             bases,
             points: vec![],
+            high: vec![],
+            spawns: Default::default(),
+            portals: vec![],
             reach: vec![true; n],
         }
     }
@@ -39,6 +49,8 @@ impl Map {
         m.tiles = d.tiles.clone();
         m.reach = d.reachable();
         m.points = d.points_or_auto();
+        (m.high, m.spawns) = (d.high.clone(), d.spawns.clone());
+        m.portals = (0..d.tiles.len()).filter_map(|i| Some((i, d.portal_exit(i)?))).collect();
         if let Some(b) = d.bases {
             m.bases = b.map(|(x, y)| (x as i32, y as i32));
         }
@@ -53,6 +65,8 @@ impl Map {
             tiles: self.tiles.clone(),
             bases: Some(self.bases.map(|(x, y)| (x as u16, y as u16))),
             points: self.points.clone(),
+            high: self.high.clone(),
+            spawns: self.spawns.clone(),
         }
     }
 
@@ -64,9 +78,10 @@ impl Map {
         ((0..self.w).contains(&tx) && (0..self.h).contains(&ty)).then(|| (ty * self.w + tx) as usize)
     }
 
-    /// За границей карты — сталь.
-    pub fn tile(&self, tx: i32, ty: i32) -> Tile {
-        self.index(tx, ty).map_or(Tile::Steel, |i| self.tiles[i])
+    /// Клетка, куда ведёт портал.
+    pub fn portal_exit(&self, at: usize) -> Option<(i32, i32)> {
+        let (_, to) = self.portals.iter().find(|p| p.0 == at)?;
+        Some((*to as i32 % self.w, *to as i32 / self.w))
     }
 
     pub fn tile_at_px(&self, x: i32, y: i32) -> Tile {
@@ -77,11 +92,6 @@ impl Map {
         if let Some(i) = self.index(tx, ty) {
             self.tiles[i] = t;
         }
-    }
-
-    /// Помещается ли танк с левым верхним углом в точке (x, y).
-    pub fn tank_fits(&self, x: i32, y: i32) -> bool {
-        motion::tank_fits(|tx, ty| self.tile(tx, ty), x, y)
     }
 
     /// Случайная карта, симметричная относительно центра: стороны равны.
@@ -144,7 +154,12 @@ impl Map {
 
     fn neighbours(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
         let (x, y) = (i as i32 % self.w, i as i32 / self.w);
-        [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().filter_map(move |(dx, dy)| self.index(x + dx, y + dy))
+        [(0, -1), (0, 1), (-1, 0), (1, 0)]
+            .into_iter()
+            .filter_map(move |(dx, dy)| {
+                self.index(x + dx, y + dy).filter(|_| self.level((x, y), (x + dx, y + dy)))
+            })
+            .chain(self.portals.iter().filter(move |p| p.0 == i).map(|p| p.1))
     }
 
     /// Первая клетка кратчайшего пути; кирпич проходим, но «дорогой».
@@ -166,10 +181,12 @@ impl Map {
             }
             for j in self.neighbours(i) {
                 let cost = match self.tiles[j] {
-                    Tile::Steel | Tile::Water if j != start => continue,
-                    Tile::Brick => 6,
-                    Tile::CrackedBrick => 3,
-                    _ => 1,
+                    t if !t.open() && j != start => continue,
+                    Tile::Brick => 24,
+                    Tile::CrackedBrick => 12,
+                    Tile::Mud => 7,
+                    Tile::Road => 3,
+                    _ => 4,
                 };
                 if d + cost < dist[j] {
                     dist[j] = d + cost;
@@ -179,6 +196,17 @@ impl Map {
         }
         let best = self.neighbours(start).min_by_key(|&j| dist[j])?;
         (dist[best] != u32::MAX).then_some((best as i32 % self.w, best as i32 / self.w))
+    }
+}
+
+impl Ground for Map {
+    /// За границей карты — сталь.
+    fn tile(&self, tx: i32, ty: i32) -> Tile {
+        self.index(tx, ty).map_or(Tile::Steel, |i| self.tiles[i])
+    }
+
+    fn high(&self, tx: i32, ty: i32) -> bool {
+        self.index(tx, ty).is_some_and(|i| self.high.get(i) == Some(&true))
     }
 }
 

@@ -25,6 +25,9 @@ fn ability(skill: Skill) -> Ability {
     }
 }
 
+/// Дальше этого за ремонтом не едут, в пикселях.
+const PAD_WAY: i32 = 100;
+
 /// Сколько живых в королевской битве считается концовкой.
 const FINALE: usize = 3;
 
@@ -370,7 +373,15 @@ impl Game {
             return None;
         };
         let (sx, sy) = dir.delta();
-        (1..dist).all(|k| self.map.tile_at_px(cx + sx * k, cy + sy * k) != Tile::Steel).then_some((dir, dist))
+        let cell = |k: i32| ((cx + sx * k).div_euclid(TILE), (cy + sy * k).div_euclid(TILE));
+        // Бочка рядом с целью — не помеха, а подарок.
+        let clear = |c: (i32, i32), k: i32| match self.map.tile(c.0, c.1) {
+            Tile::Steel => false,
+            Tile::Barrel => dist - k <= terrain::BLAST - 2,
+            _ => true,
+        };
+        let mut flight = Flight::new(&self.map, cell(0));
+        (1..=dist).all(|k| flight.enter(&self.map, cell(k)) && clear(cell(k), k)).then_some((dir, dist))
     }
 
     // ------------------------------------------------------------ выбор роли и цели
@@ -490,12 +501,19 @@ impl Game {
     fn nearest_loot(&self, i: usize, radius: i32, repair_only: bool) -> Option<Point> {
         let me = &self.tanks[i];
         let c = me.center();
-        self.pickups
+        let loot = self
+            .pickups
             .iter()
             .filter(|p| me.wants(p.kind) && (!repair_only || p.kind == PickupKind::Repair))
             .filter(|p| Self::in_view(me, c, p.x, p.y) && distance(c, (p.x, p.y)) < radius)
-            .min_by_key(|p| distance(c, (p.x, p.y)))
-            .map(|p| tile_of((p.x, p.y)))
+            .map(|p| (p.x, p.y));
+        // Побитому годится и ремонтная клетка: карту знают все.
+        let pads = self.map.tiles.iter().enumerate().filter(|(_, t)| repair_only && **t == Tile::Repair);
+        let pads = pads.map(|(at, _)| (at as i32 % self.map.w, at as i32 / self.map.w));
+        let pads = pads.filter(|(x, y)| self.map.reachable(*x, *y));
+        let pads = pads.map(|(x, y)| (x * TILE + TILE / 2, y * TILE + TILE / 2));
+        let pads = pads.filter(|p| distance(c, *p) < radius.min(PAD_WAY));
+        loot.chain(pads).min_by_key(|p| distance(c, *p)).map(tile_of)
     }
 
     /// Куда ехать, если через `lead` секунд здесь будет опасно.

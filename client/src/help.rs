@@ -1,15 +1,15 @@
-//! Экран помощи: клавиши, правила режимов, танки и усиления.
+//! Экран помощи: клавиши, правила режимов, танки, усиления и клетки карты.
 
 use crate::ui::{centered, paint, panel, ACCENT, CYAN, DIM, GREEN, TEXT};
-use crate::world::pickup_color;
+use crate::world::{icon, pickup_color, Icon, Rgb, FAR};
 use protocol::*;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Stylize;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
-const TITLES: [&str; 4] = ["Клавиши", "Режимы", "Танки", "Усиления"];
+const TITLES: [&str; 5] = ["Клавиши", "Режимы", "Танки", "Усиления", "Карта"];
 pub const PAGES: usize = TITLES.len();
 
 fn row(key: &str, what: &str) -> Line<'static> {
@@ -55,61 +55,98 @@ fn modes(current: Option<Mode>) -> Vec<Line<'static>> {
     l
 }
 
-fn tanks() -> Vec<Line<'static>> {
-    let cells = |px: i32| (px + TILE / 2) / TILE;
-    let mut l = vec![Line::from(paint(
-        format!("{:<11}{:>4}{:>6}{:>9}{:>11}{:>7}", "", "HP", "урон", "выстрел", "дальность", "обзор"),
-        DIM,
-    ))];
-    for c in Class::ALL {
-        let s = c.stats();
-        let reload = format!("{:.1} с", s.cooldown as f32 / 30.0);
-        l.push(Line::from(vec![
-            paint(format!("{:<11}", c.title()), ACCENT).bold(),
-            paint(
-                format!("{:>4}{:>6}{reload:>9}{:>11}{:>7}", s.hp, s.damage, cells(s.range), cells(s.view)),
-                TEXT,
-            ),
-        ]));
-    }
-    l.extend([
-        Line::default(),
-        Line::from(paint("Дальность и обзор — в клетках. Дальше обзора врагов не видно.", DIM)),
-        Line::from(paint("Штурмовик самый быстрый, снайпер самый медленный.", DIM)),
-        Line::from(paint("Кирпич ломается выстрелами, сталь — только бронебоем.", DIM)),
-    ]);
-    l
+/// Карточка: рисунок и подпись к нему.
+struct Card {
+    icon: Icon,
+    title: String,
+    color: Rgb,
+    text: String,
 }
 
-fn pickups() -> Vec<Line<'static>> {
+/// Карточки в `cols` столбцов; возвращает, сколько строк занято.
+fn cards(f: &mut Frame, area: Rect, cols: u16, list: Vec<Card>, tick: u32) -> u16 {
+    let rows = (list.len() as u16).div_ceil(cols);
+    // Крупные рисунки — если хватает места, иначе как на дальнем масштабе.
+    let ts = if rows * 3 <= area.height { TILE } else { FAR };
+    let (w, h) = (area.width / cols, (ts as u16).div_ceil(2));
+    for (i, card) in list.into_iter().enumerate() {
+        let (col, row) = (i as u16 / rows, i as u16 % rows);
+        let at = Rect { x: area.x + col * w, y: area.y + row * h, width: w, height: h };
+        let at = at.intersection(area);
+        let side = ts as u16 + 2;
+        f.render_widget(Paragraph::new(icon(card.icon, ts, tick)), Rect { width: side.min(at.width), ..at });
+        let text = Rect { x: at.x + side, width: at.width.saturating_sub(side + 1), ..at };
+        let title = Line::from(paint(card.title, card.color).bold());
+        let lines = vec![title, Line::from(paint(card.text, TEXT))];
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), text.intersection(area));
+    }
+    rows * h
+}
+
+fn tanks(f: &mut Frame, area: Rect, tick: u32) -> u16 {
+    let cells = |px: i32| (px + TILE / 2) / TILE;
+    let card = |c: Class| {
+        let s = c.stats();
+        let text = format!(
+            "HP {}, урон {}, выстрел раз в {:.1} с. Дальность {}, обзор {} клеток",
+            s.hp,
+            s.damage,
+            s.cooldown as f32 / TICK_RATE as f32,
+            cells(s.range),
+            cells(s.view)
+        );
+        Card { icon: Icon::Tank(c), title: format!("{} — {}", c.title(), c.about()), color: ACCENT, text }
+    };
+    cards(f, area, 1, Class::ALL.into_iter().map(card).collect(), tick)
+}
+
+fn pickups(f: &mut Frame, area: Rect, tick: u32) -> u16 {
     let about = |k| match k {
         PickupKind::Repair => "полное здоровье",
-        PickupKind::Shield => "поглощает одно попадание",
-        PickupKind::Rapid => "выстрелы вдвое чаще",
+        PickupKind::Shield => "держит одно попадание",
+        PickupKind::Rapid => "стрельба вдвое чаще",
         PickupKind::Speed => "танк едет быстрее",
         PickupKind::Power => "двойной урон",
-        PickupKind::Pierce => "снаряды ломают и кирпич, и сталь",
-        PickupKind::Ghost => "враги вас не видят, пока не стреляете",
-        PickupKind::Radar => "видно всех врагов на карте",
-        PickupKind::Supplies => "два блока для укреплений",
+        PickupKind::Pierce => "ломает и сталь",
+        PickupKind::Ghost => "не видно до выстрела",
+        PickupKind::Radar => "видно всех врагов",
+        PickupKind::Supplies => "два блока",
     };
-    let line = |k: PickupKind| -> Line<'static> {
-        let title: Span = paint(format!("{:<12}", k.title()), pickup_color(k)).bold();
-        Line::from(vec![title, paint(about(k), TEXT)])
+    let card = |k: PickupKind| Card {
+        icon: Icon::Pickup(k),
+        title: k.title().into(),
+        color: pickup_color(k),
+        text: about(k).into(),
     };
-    let mut l: Vec<_> = PickupKind::ALL.into_iter().map(line).collect();
-    l.push(Line::from(paint("Временные действуют 10 секунд.", DIM)));
-    l
+    cards(f, area, 2, PickupKind::ALL.into_iter().map(card).collect(), tick)
 }
 
-pub fn draw(f: &mut Frame, page: usize, mode: Option<Mode>, releases: bool, tips_on: bool) {
-    let body = match page {
-        0 => keys(releases),
-        1 => modes(mode),
-        2 => tanks(),
-        _ => pickups(),
+fn terrain(f: &mut Frame, area: Rect, tick: u32) -> u16 {
+    let list = [
+        (Icon::Tile(Tile::Brick), "кирпич", "ломается выстрелами"),
+        (Icon::Tile(Tile::Steel), "сталь", "ломает бронебой"),
+        (Icon::Tile(Tile::Water), "вода", "снаряды пролетают"),
+        (Icon::Tile(Tile::Bush), "кусты", "прячут танк"),
+        (Icon::Tile(Tile::Barrel), "бочка", "взрыв рядом с врагом"),
+        (Icon::Flag, "флаг", "везите на свою базу"),
+        (Icon::High, "высота", "снизу бьют лишь край"),
+        (Icon::Tile(Tile::Ramp), "пандус", "въезд на высоту"),
+        (Icon::Tile(Tile::PortalA), "портал", "выезд — у такого же"),
+        (Icon::Tile(Tile::Repair), "ремонт", "стойте и не стреляйте"),
+        (Icon::Tile(Tile::Road), "дорога", "едете быстрее"),
+        (Icon::Tile(Tile::Mud), "грязь", "едете медленнее"),
+    ];
+    let card = |(icon, title, text): (Icon, &str, &str)| Card {
+        icon,
+        title: title.into(),
+        color: ACCENT,
+        text: text.into(),
     };
-    let area = centered(f.area(), 74, 17);
+    cards(f, area, 2, list.into_iter().map(card).collect(), tick)
+}
+
+pub fn draw(f: &mut Frame, page: usize, mode: Option<Mode>, releases: bool, tips_on: bool, tick: u32) {
+    let area = centered(f.area(), 74, 23);
     f.render_widget(Clear, area);
     let title =
         if mode.is_some() { "Помощь (бой продолжается)" } else { "Помощь" };
@@ -132,7 +169,25 @@ pub fn draw(f: &mut Frame, page: usize, mode: Option<Mode>, releases: bool, tips
         }
     };
     f.render_widget(Line::from(TITLES.iter().enumerate().map(tab).collect::<Vec<_>>()), tabs);
-    f.render_widget(Paragraph::new(body).wrap(Wrap { trim: false }), text);
+    let used = match page {
+        0 | 1 => {
+            let body = if page == 0 { keys(releases) } else { modes(mode) };
+            f.render_widget(Paragraph::new(body).wrap(Wrap { trim: false }), text);
+            text.height
+        }
+        2 => tanks(f, text, tick),
+        3 => pickups(f, text, tick),
+        _ => terrain(f, text, tick),
+    };
+    let note = match page {
+        2 => "Штурмовик самый быстрый, снайпер самый медленный. Врагов дальше обзора не видно.",
+        3 => "Временные усиления действуют 10 секунд.",
+        _ => "",
+    };
+    if used + 1 < text.height {
+        let area = Rect { y: text.y + used + 1, height: text.height - used - 1, ..text };
+        f.render_widget(Paragraph::new(paint(note, DIM)).wrap(Wrap { trim: true }), area);
+    }
     let tips = if tips_on { "вкл" } else { "выкл" };
     let keys = format!("←→ раздел   T подсказки: {tips}   Esc закрыть");
     f.render_widget(Paragraph::new(paint(keys, DIM)).centered(), foot);

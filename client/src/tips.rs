@@ -4,7 +4,8 @@
 use crate::app::Match;
 use crate::controls::latin;
 use crate::profile::Profile;
-use protocol::{Mode, Phase, Snapshot};
+use protocol::motion::Ground;
+use protocol::{MapData, Mode, Phase, Snapshot, Tile, TILE};
 use ratatui::crossterm::event::KeyCode;
 use std::time::{Duration, Instant};
 
@@ -18,11 +19,18 @@ struct Scene<'a> {
     mode: Mode,
     s: &'a Snapshot,
     me: u32,
+    map: Option<&'a MapData>,
 }
 
 impl Scene<'_> {
     fn alive(&self) -> bool {
         self.s.you.alive
+    }
+    /// Есть ли поблизости такая клетка.
+    fn near(&self, tile: Tile) -> bool {
+        let (x, y) = (self.s.you.cam_x as i32 / TILE, self.s.you.cam_y as i32 / TILE);
+        let around = || (-7..=7).flat_map(|dy| (-7..=7).map(move |dx| (dx, dy)));
+        self.alive() && self.map.is_some_and(|m| around().any(|(dx, dy)| m.tile(x + dx, y + dy) == tile))
     }
     fn carrying(&self) -> bool {
         self.s.flags.iter().any(|f| f.carrier == Some(self.me))
@@ -90,6 +98,30 @@ const TIPS: &[Tip] = &[
         when: |c| c.mode == Mode::Royale,
     },
     Tip {
+        id: "ramp",
+        keys: "",
+        text: "Светлая площадка — высота: въезд по пандусу, а снизу бьют только край",
+        when: |c| c.near(Tile::Ramp),
+    },
+    Tip {
+        id: "barrel",
+        keys: "",
+        text: "Красные бочки взрываются: стреляйте, когда рядом враг",
+        when: |c| c.near(Tile::Barrel),
+    },
+    Tip {
+        id: "portal",
+        keys: "",
+        text: "Цветной квадрат — портал: выедете из такого же на другом конце",
+        when: |c| [Tile::PortalA, Tile::PortalB, Tile::PortalC].into_iter().any(|t| c.near(t)),
+    },
+    Tip {
+        id: "mend",
+        keys: "",
+        text: "Зелёный крест чинит танк: стойте на нём и не стреляйте",
+        when: |c| c.near(Tile::Repair),
+    },
+    Tip {
         id: "pickup",
         keys: "",
         text: "Наезжайте на ящики: в них ремонт, щит, урон и другие усиления",
@@ -144,7 +176,7 @@ impl Tips {
     pub fn update(&mut self, now: Instant, m: &Match, me: u32, profile: &mut Profile) {
         match &m.snap {
             Some(s) if !profile.tips_off && !matches!(s.phase, Phase::Finished(_)) => {
-                self.step(now, &Scene { mode: m.mode, s, me }, profile)
+                self.step(now, &Scene { mode: m.mode, s, me, map: m.map.as_ref() }, profile)
             }
             _ => self.now = None,
         }
@@ -213,7 +245,7 @@ mod tests {
     fn each_tip_comes_once_and_known_keys_are_skipped() {
         let (mut tips, mut p) = (Tips::default(), Profile::default());
         let s = snapshot();
-        let scene = Scene { mode: Mode::Ctf, s: &s, me: 1 };
+        let scene = Scene { mode: Mode::Ctf, s: &s, me: 1, map: None };
         // Русская раскладка тоже считается: «а» — это F.
         tips.key(KeyCode::Char('а'), &mut p);
         let start = Instant::now();
@@ -234,7 +266,7 @@ mod tests {
     fn pressing_the_key_closes_the_tip() {
         let (mut tips, mut p) = (Tips::default(), Profile::default());
         let s = snapshot();
-        let scene = Scene { mode: Mode::Ffa, s: &s, me: 1 };
+        let scene = Scene { mode: Mode::Ffa, s: &s, me: 1, map: None };
         let now = Instant::now();
         tips.step(now, &scene, &mut p);
         assert_eq!(tips.now.unwrap().0.id, "drive");
@@ -250,7 +282,7 @@ mod tests {
         (dead.you.alive, dead.you.respawn_s) = (false, Some(3));
         let live = snapshot();
         let now = Instant::now();
-        let scene = |s| Scene { mode: Mode::Ffa, s, me: 1 };
+        let scene = |s| Scene { mode: Mode::Ffa, s, me: 1, map: None };
         tips.step(now, &scene(&dead), &mut p);
         assert_eq!(tips.now.unwrap().0.id, "class");
         tips.step(now + Duration::from_secs(1), &scene(&live), &mut p);

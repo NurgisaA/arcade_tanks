@@ -9,6 +9,7 @@
 //!
 //! Время передаётся снаружи в секундах, поэтому всё проверяется тестами.
 
+use protocol::motion::Ground;
 use protocol::*;
 use std::collections::{HashMap, VecDeque};
 
@@ -111,27 +112,27 @@ impl Smooth {
         self.offset = if d.0.abs().max(d.1.abs()) <= SNAP_DISTANCE { d } else { (0.0, 0.0) };
     }
 
-    fn speed(&self) -> i32 {
+    fn speed(&self, at: (i32, i32), map: &MapData) -> i32 {
         let Some(s) = self.snaps.back() else { return 0 };
         if s.you.site.is_some() {
             return 0; // во время стройки танк стоит
         }
         let boosted = s.you.effects.iter().any(|(k, _)| *k == PickupKind::Speed);
         let carrying = s.flags.iter().any(|f| f.carrier == Some(self.me));
-        motion::speed(s.you.class, boosted, carrying)
+        motion::speed(s.you.class, boosted, carrying, map.under(at))
     }
 
     fn advance(&self, pos: (i32, i32), d: Dir, map: &MapData) -> (i32, i32) {
         let tanks = self.snaps.back().map_or(&[][..], |s| &s.tanks);
         let others = tanks.iter().filter(|t| t.id != self.me).map(|t| (t.x as i32, t.y as i32));
-        motion::advance(pos, d, |x, y| motion::tank_fits(|tx, ty| map.tile(tx, ty), x, y), others)
+        motion::advance(pos, d, |x, y| map.tank_fits(x, y), others)
     }
 
     fn step(&self, mut b: Body, dir: Option<Dir>, map: &MapData) -> Body {
         let building = self.snaps.back().is_some_and(|s| s.you.site.is_some());
         if let Some(d) = dir.filter(|_| !building) {
             b.dir = d;
-            b.acc += self.speed();
+            b.acc += self.speed((b.x, b.y), map);
             while b.acc >= motion::SUBPIXEL {
                 b.acc -= motion::SUBPIXEL;
                 (b.x, b.y) = self.advance((b.x, b.y), d, map);
@@ -163,7 +164,7 @@ impl Smooth {
         let mut p = (b.x, b.y);
         let Some(d) = self.held else { return Some((p.0 as f32, p.1 as f32)) };
         let phase = ((now - self.clock) / TICK).clamp(0.0, 1.0) as f32;
-        let mut acc = b.acc as f32 + self.speed() as f32 * phase;
+        let mut acc = b.acc as f32 + self.speed(p, map) as f32 * phase;
         let unit = motion::SUBPIXEL as f32;
         while acc >= unit {
             acc -= unit;
@@ -346,10 +347,11 @@ mod tests {
             let turn = self.turn.take();
             if let Some(d) = self.held.or(turn) {
                 self.body.dir = d;
-                self.body.acc += motion::speed(Class::Medium, false, false);
+                self.body.acc +=
+                    motion::speed(Class::Medium, false, false, map.under((self.body.x, self.body.y)));
                 while self.body.acc >= 100 {
                     self.body.acc -= 100;
-                    let fits = |x, y| motion::tank_fits(|a, b| map.tile(a, b), x, y);
+                    let fits = |x, y| map.tank_fits(x, y);
                     let to = motion::advance((self.body.x, self.body.y), d, fits, std::iter::empty());
                     (self.body.x, self.body.y) = to;
                 }

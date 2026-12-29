@@ -9,10 +9,12 @@
 
 use crate::app::Match;
 use crate::{points, preview};
+use protocol::motion::Ground;
 use protocol::*;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Span};
 use std::time::Duration;
 
 pub type Rgb = [u8; 3];
@@ -21,7 +23,7 @@ pub const RED: Rgb = [240, 80, 80];
 pub const BLUE: Rgb = [80, 150, 255];
 const MINE: Rgb = [90, 220, 110];
 /// Сторона клетки на экране в дальнем масштабе.
-const FAR: i32 = 3;
+pub const FAR: i32 = 3;
 /// На сколько долей делится пиксель при плавном сдвиге.
 const FINE_STEPS: i32 = 4;
 const VOID: Rgb = [8, 8, 14];
@@ -224,6 +226,53 @@ fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
             3 => [82, 164, 70],
             _ => [48, 118, 50],
         },
+        Tile::Road => match (lx, ly) {
+            _ if n % 19 == 0 => [70, 68, 66],
+            (0, 0) => [84, 80, 70],
+            _ => [58, 56, 56],
+        },
+        Tile::Mud => match n % 7 {
+            0 | 1 => [66, 48, 30],
+            2 => [92, 70, 44],
+            _ => [78, 57, 35],
+        },
+        // Ступени от тёмного к светлому.
+        Tile::Ramp => {
+            if (lx + ly) % 2 == 0 {
+                [128, 118, 96]
+            } else {
+                [84, 78, 74]
+            }
+        }
+        Tile::Barrel => {
+            let mid = ts / 2;
+            match (lx - mid).abs().max((ly - mid).abs()) {
+                0 => [255, 224, 90],
+                r if r == mid && (lx - mid).abs() == (ly - mid).abs() => [30, 30, 38],
+                _ if ly == mid => [120, 30, 26],
+                _ => [214, 58, 40],
+            }
+        }
+        Tile::Repair => {
+            let mid = ts / 2;
+            let cross = lx == mid || ly == mid;
+            let glow = (tick / 12) % 2 == 0;
+            match cross {
+                true if glow => [120, 250, 150],
+                true => [80, 210, 115],
+                false => [28, 58, 44],
+            }
+        }
+        Tile::PortalA | Tile::PortalB | Tile::PortalC => {
+            let col = match t {
+                Tile::PortalA => [225, 90, 245],
+                Tile::PortalB => [80, 220, 235],
+                _ => [250, 190, 70],
+            };
+            let mid = ts / 2;
+            let r = (lx - mid).abs().max((ly - mid).abs());
+            shade(col, if (r + (tick / 8) as i32) % 2 == 0 { 1.0 } else { 0.45 })
+        }
         Tile::Bush => match n % 6 {
             0 => [36, 88, 40],
             1 | 2 => [66, 150, 62],
@@ -231,6 +280,97 @@ fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
             _ => [48, 118, 50],
         },
     }
+}
+
+/// Высота светлее низины, у обрыва светлая кромка, а под ним — тень.
+fn relief(map: &MapData, t: Tile, (x, y): (i32, i32), ts: i32, c: Rgb) -> Rgb {
+    if map.high.is_empty() || t == Tile::Ramp {
+        return c;
+    }
+    let (tx, ty) = (x / ts, y / ts);
+    let drop = |dx: i32, dy: i32| !map.level((tx, ty), (tx + dx, ty + dy));
+    if !map.high(tx, ty) {
+        // Свет сверху: тень ложится на клетку под обрывом.
+        return if y % ts == 0 && drop(0, -1) { shade(c, 0.45) } else { c };
+    }
+    let rim = (x % ts == 0 && tx > 0 && drop(-1, 0))
+        || (x % ts == ts - 1 && tx + 1 < map.w as i32 && drop(1, 0))
+        || (y % ts == 0 && ty > 0 && drop(0, -1))
+        || (y % ts == ts - 1 && ty + 1 < map.h as i32 && drop(0, 1));
+    match t {
+        _ if rim => [150, 142, 176],
+        Tile::Floor => mix(c, [122, 114, 150], 0.6),
+        _ => mix(c, [255; 3], 0.1),
+    }
+}
+
+/// Рисунок для экрана помощи — тот же, что в бою.
+pub enum Icon {
+    Tank(Class),
+    Pickup(PickupKind),
+    Tile(Tile),
+    /// Край высоты с пандусом.
+    High,
+    Flag,
+}
+
+/// Иконка в `ts`+1 знаков шириной и (`ts`+1)/2 строк высотой.
+pub fn icon(what: Icon, ts: i32, tick: u32) -> Vec<Line<'static>> {
+    let mut c = Canvas {
+        w: ts + 1,
+        h: ts + 1,
+        ts,
+        ox: 0,
+        oy: 0,
+        px: vec![[22, 23, 34]; ((ts + 1) * (ts + 1)) as usize],
+    };
+    let mid = (TILE / 2) as i16;
+    match what {
+        Icon::Tank(class) => {
+            let t = TankView {
+                id: 1,
+                x: 0,
+                y: 0,
+                dir: Dir::Up,
+                team: Team::Solo,
+                class,
+                ghost: false,
+                hp: 0,
+                shield: false,
+                protected: false,
+            };
+            // Ниже на пиксель: у снайпера ствол длиннее танка.
+            draw_tank(&mut c, &t, (0, 1), 0, 1, 0);
+        }
+        Icon::Pickup(kind) => draw_pickup(&mut c, &PickupView { x: mid, y: mid, kind }, tick),
+        Icon::Tile(t) => (0..ts * ts).for_each(|i| {
+            let (x, y) = (i % ts, i / ts);
+            c.set(x, y, tile_pixel(t, x, y, tick, ts));
+        }),
+        Icon::High => {
+            let tiles = vec![Tile::Floor; 9];
+            let high = vec![false, false, false, false, true, true, false, true, true];
+            let map = MapData { w: 3, h: 3, tiles, high, ..Default::default() };
+            (0..ts * ts).for_each(|i| {
+                // Левый верхний угол высоты: видны обе кромки.
+                let (x, y) = (i % ts, i / ts);
+                let at = (x + ts - 1, y + ts - 1);
+                c.set(x, y, relief(&map, Tile::Floor, at, ts, tile_pixel(Tile::Floor, at.0, at.1, tick, ts)));
+            });
+        }
+        Icon::Flag => {
+            let f = FlagView { team: Team::Red, x: 0, y: 0, home: true, carrier: None };
+            draw_flag(&mut c, &f, (1, ts - 2), tick);
+        }
+    }
+    let row = |y: i32| {
+        let cell = |x: i32| {
+            let at = |y: i32| color(c.px[(y * c.w + x) as usize]);
+            Span::styled("▀", Style::new().fg(at(2 * y)).bg(at(2 * y + 1)))
+        };
+        Line::from((0..c.w).map(cell).collect::<Vec<_>>())
+    };
+    (0..c.h / 2).map(row).collect()
 }
 
 /// Спрайты «вверх»: 1 — гусеница, 2 — корпус, 3 — башня и ствол.
@@ -404,7 +544,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
     for y in oy..=oy + h {
         for x in ox..=ox + w {
             match tile(x, y) {
-                Some(t) => c.set(x, y, tile_pixel(t, x, y, s.tick, ts)),
+                Some(t) => c.set(x, y, relief(map, t, (x, y), ts, tile_pixel(t, x, y, s.tick, ts))),
                 None if (-1..=mw).contains(&x) && (-1..=mh).contains(&y) => c.set(x, y, [90, 96, 120]),
                 None => {}
             }

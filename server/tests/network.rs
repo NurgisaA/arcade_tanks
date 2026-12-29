@@ -264,6 +264,8 @@ fn largest_map_fits_the_frame() {
         tiles,
         bases: Some([(0, 0), (w - 1, h - 1)]),
         points: vec![],
+        high: vec![true; w as usize * h as usize],
+        spawns: [(); 3].map(|_| vec![(w - 1, h - 1); MAX_SPAWNS]),
     };
     let msg = ClientMsg::CreateRoom {
         name: "щ".repeat(MAX_ROOM_NAME),
@@ -289,6 +291,7 @@ fn blocks_are_built_by_the_server() {
         tiles: vec![Tile::Floor; 20 * 14],
         bases: None,
         points: vec![],
+        ..Default::default()
     };
     a.send(ClientMsg::CreateRoom {
         name: "Стройка".into(),

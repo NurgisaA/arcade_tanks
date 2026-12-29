@@ -2,11 +2,17 @@
 
 use crate::points;
 use crate::world::{color, Rgb, BLUE, RED};
+use protocol::motion::Ground;
 use protocol::*;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 const FLOOR: Rgb = [38, 38, 50];
+/// Высота: светлее пола, но не так, как сталь.
+const HIGH: Rgb = [84, 80, 104];
+/// То, что на карте важно найти, видно и в уменьшенном виде.
+const PORTAL: Rgb = [220, 90, 240];
+const REPAIR: Rgb = [90, 220, 120];
 /// Кирпич, сталь, вода, кусты.
 const KINDS: [Rgb; 4] = [[150, 78, 48], [150, 158, 174], [36, 90, 180], [44, 104, 48]];
 
@@ -32,13 +38,16 @@ pub fn shrink(map: &MapData, k: f32) -> (i32, i32, Vec<Rgb>) {
     let mut px = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
         for x in 0..w {
-            let (mut count, mut total) = ([0; 4], 0);
+            let (mut count, mut total, mut high, mut mark) = ([0; 4], 0, 0, None);
             for ty in span(y, map.h) {
                 for tx in span(x, map.w) {
                     total += 1;
+                    high += map.high(tx as i32, ty as i32) as i32;
                     match map.tiles[ty * map.w as usize + tx] {
-                        Tile::Floor => {}
-                        Tile::Brick | Tile::CrackedBrick => count[0] += 1,
+                        Tile::Floor | Tile::Road | Tile::Mud | Tile::Ramp => {}
+                        Tile::Repair => mark = Some(REPAIR),
+                        Tile::PortalA | Tile::PortalB | Tile::PortalC => mark = Some(PORTAL),
+                        Tile::Brick | Tile::CrackedBrick | Tile::Barrel => count[0] += 1,
                         Tile::Steel => count[1] += 1,
                         Tile::Water => count[2] += 1,
                         Tile::Bush => count[3] += 1,
@@ -46,7 +55,12 @@ pub fn shrink(map: &MapData, k: f32) -> (i32, i32, Vec<Rgb>) {
                 }
             }
             let (kind, _) = count.iter().enumerate().max_by_key(|(_, n)| **n).unwrap_or((0, &0));
-            px.push(if count.iter().sum::<i32>() * 5 < total * 2 { FLOOR } else { KINDS[kind] });
+            px.push(match mark {
+                Some(c) => c,
+                None if count.iter().sum::<i32>() * 5 >= total * 2 => KINDS[kind],
+                None if high * 2 > total => HIGH,
+                None => FLOOR,
+            });
         }
     }
     (w, h, px)
@@ -102,6 +116,7 @@ mod tests {
                 tiles: vec![Tile::Steel; w as usize * h as usize],
                 bases: Some([(0, 0), (w - 1, h - 1)]),
                 points: vec![(0, 0), (w - 1, h - 1), (2 * w - 2, 2 * h - 2)],
+                ..Default::default()
             };
             for (cols, lines) in [(1, 1), (7, 3), (30, 10), (56, 16), (200, 60)] {
                 let k = scale(&map, cols, lines);
