@@ -372,10 +372,10 @@ fn online(f: &mut Frame, area: Rect, app: &App) {
             let place = match p.room {
                 None => Line::from(paint("в лобби", DIM)),
                 Some(id) => match lobby.rooms.iter().find(|r| r.id == id) {
-                    // Общие комнаты называются одинаково, отличает их режим.
+                    // Общие комнаты называются одинаково, поэтому режим первым.
                     Some(r) => Line::from(vec![
-                        paint(format!("{} ", r.name), TEXT),
-                        paint(r.mode.title(), mode_color(r.mode)),
+                        paint(format!("{} ", r.mode.title()), mode_color(r.mode)),
+                        paint(r.name.clone(), DIM),
                     ]),
                     None => Line::from(paint(format!("комната {id}"), DIM)),
                 },
