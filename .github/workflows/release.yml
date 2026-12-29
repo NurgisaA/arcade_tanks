@@ -37,14 +37,15 @@ jobs:
           # musl: программа не зависит от системных библиотек дистрибутива.
           - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { name: macos-arm64, os: macos-15-intel, target: aarch64-apple-darwin }
-          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin }
+          # Одна сборка на оба процессора: машин macOS у GitHub не хватает.
+          - { name: macos-universal, os: macos-15-intel, target: x86_64-apple-darwin, extra: aarch64-apple-darwin }
           - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
     defaults:
       run:
         shell: bash
     env:
       TARGET: ${{ matrix.target }}
+      EXTRA: ${{ matrix.extra }}
       PACKAGE: tanks-${{ github.ref_name }}-${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +55,17 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --target "$TARGET"
+      - name: Второй процессор и общий файл
+        if: matrix.extra
+        run: |
+          rustup target add "$EXTRA"
+          cargo build --release --locked --target "$EXTRA"
+          for bin in tanks tanks-server; do
+            lipo -create -output "$bin.both" "target/$TARGET/release/$bin" "target/$EXTRA/release/$bin"
+            mv "$bin.both" "target/$TARGET/release/$bin"
+            lipo "target/$TARGET/release/$bin" -verify_arch x86_64 arm64
+            codesign --force --sign - "target/$TARGET/release/$bin"
+          done
       - name: Упаковка
         run: |
           mkdir "$PACKAGE"
@@ -67,8 +79,6 @@ jobs:
             tar czf "$PACKAGE.tar.gz" "$PACKAGE"
           fi
       - name: Собранное запускается
-        # Сборку для ARM Intel-машина запустить не может.
-        if: matrix.name != 'macos-arm64'
         run: |
           "$PACKAGE/tanks" --version
           "$PACKAGE/tanks-server" --version
