@@ -310,16 +310,19 @@ pub enum Skill {
     #[default]
     Normal,
     Hard,
+    /// Решает обученная нейросеть, а не правила.
+    Neuro,
 }
 
 impl Skill {
-    pub const ALL: [Skill; 3] = [Skill::Easy, Skill::Normal, Skill::Hard];
+    pub const ALL: [Skill; 4] = [Skill::Easy, Skill::Normal, Skill::Hard, Skill::Neuro];
 
     pub fn title(self) -> &'static str {
         match self {
             Skill::Easy => "лёгкие",
             Skill::Normal => "средние",
             Skill::Hard => "сложные",
+            Skill::Neuro => "нейросеть",
         }
     }
 }
@@ -332,7 +335,8 @@ impl std::str::FromStr for Skill {
             "easy" => Ok(Skill::Easy),
             "normal" => Ok(Skill::Normal),
             "hard" => Ok(Skill::Hard),
-            _ => Err("нужно easy, normal или hard".into()),
+            "neuro" => Ok(Skill::Neuro),
+            _ => Err("нужно easy, normal, hard или neuro".into()),
         }
     }
 }

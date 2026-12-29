@@ -4,6 +4,7 @@ mod game;
 pub use game::{gym, neural};
 mod hub;
 mod map;
+mod net;
 mod record;
 mod room;
 mod secret;

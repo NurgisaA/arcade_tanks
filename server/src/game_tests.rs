@@ -1480,3 +1480,59 @@ fn round_ends_with_a_report_and_a_replayable_demo() {
     );
     assert!(report.rows.iter().all(|r| r.fell.is_none()), "только для королевской битвы");
 }
+
+#[test]
+fn neurobots_play_every_mode() {
+    for mode in Mode::ALL {
+        let mut g = Game::new(mode, 8, MapSource::Random(Size::Medium), 5).with_skill(Skill::Neuro);
+        let mut moved = 0;
+        for _ in 0..60 * SEC {
+            let before: Vec<_> = g.tanks.iter().map(|t| (t.x, t.y)).collect();
+            g.step();
+            moved += g.tanks.iter().zip(before).filter(|(t, b)| (t.x, t.y) != *b).count();
+        }
+        let shots: u32 = g.tanks.iter().map(|t| t.tally.shots as u32).sum();
+        assert!(moved > 2000 && shots > 20, "{mode:?}: {moved}, {shots}");
+    }
+}
+
+/// Сеть в игре должна играть так же, как при обучении.
+#[test]
+fn neurobot_beats_ordinary_bots() {
+    let (mut won, mut lost) = (0, 0);
+    for seed in 0..60 {
+        let mut g =
+            Game::new(Mode::Ffa, 2, MapSource::Random(Size::Small), 900 + seed).with_skill(Skill::Hard);
+        g.tanks[0].bot.as_mut().unwrap().set_skill(Skill::Neuro);
+        let class = [Class::Assault, Class::Medium, Class::Sniper][seed as usize % 3];
+        g.tanks.iter_mut().for_each(|t| (t.class, t.next_class) = (class, class));
+        (g.phase, g.timer) = (Phase::Playing, 100 * SEC);
+        (0..90 * SEC).for_each(|_| g.step());
+        match g.tanks[0].kills.cmp(&g.tanks[1].kills) {
+            std::cmp::Ordering::Greater => won += 1,
+            std::cmp::Ordering::Less => lost += 1,
+            _ => {}
+        }
+    }
+    println!("нейробот: {won} побед, {lost} поражений");
+    assert!(won > lost, "{won}:{lost}");
+}
+
+/// Скорость сети: cargo test --release neurobot_speed -- --ignored --nocapture
+#[test]
+#[ignore]
+fn neurobot_speed() {
+    let mut g = Game::new(Mode::Teams, 8, MapSource::Random(Size::Medium), 5).with_skill(Skill::Neuro);
+    let start = std::time::Instant::now();
+    (0..3000).for_each(|_| g.step());
+    println!("восемь нейроботов: {} мкс на такт", start.elapsed().as_micros() / 3000);
+    let (mut mind, mut grid, mut facts) =
+        (neural::Mind::default(), vec![0; neural::GRID], vec![0.0; neural::FACTS]);
+    let start = std::time::Instant::now();
+    (0..3000).for_each(|_| g.observe(0, &mut mind, None, &mut grid, &mut facts));
+    println!("наблюдение: {} мкс", start.elapsed().as_micros() / 3000);
+    let mut rng = StdRng::seed_from_u64(1);
+    let start = std::time::Instant::now();
+    (0..3000).for_each(|_| _ = crate::net::Net::get().decide(&grid, &facts, &mut rng));
+    println!("сеть: {} мкс", start.elapsed().as_micros() / 3000);
+}

@@ -5,6 +5,7 @@
 //! Те же наблюдения идут и на обучение (`gym.rs`), и в игру.
 
 use super::*;
+use crate::net::Net;
 
 /// Каналы и сторона квадрата клеток вокруг танка.
 pub const CHANNELS: usize = 19;
@@ -34,6 +35,7 @@ impl Act {
     pub fn dir(self) -> Option<Dir> {
         (self.go > 0).then(|| Dir::ALL[(self.go as usize - 1) % 4])
     }
+    #[cfg(feature = "gym")]
     pub fn from_dir(d: Option<Dir>) -> u8 {
         d.map_or(0, |d| d as u8 + 1)
     }
@@ -62,11 +64,15 @@ pub struct Mind {
     hit: Option<(Dir, u32)>,
     pub act: Act,
     last_pos: (i32, i32),
+    /// Думает сам; при обучении решения приходят снаружи.
+    auto: bool,
+    grid: Vec<u8>,
+    facts: Vec<f32>,
 }
 
 impl Mind {
-    pub(super) fn held(&self) -> (Option<Dir>, bool) {
-        (self.act.dir(), self.act.fire)
+    pub(super) fn thinking() -> Self {
+        Self { auto: true, grid: vec![0; GRID], facts: vec![0.0; FACTS], ..Self::default() }
     }
 }
 
@@ -102,6 +108,20 @@ fn far(a: (i32, i32), b: (i32, i32)) -> i32 {
 }
 
 impl Game {
+    /// Решение нейробота на этот такт: новое — раз в `EVERY` тактов.
+    pub(super) fn neuro_think(&mut self, i: usize, brain: &mut BotBrain) -> (Option<Dir>, bool) {
+        let Some(mind) = &mut brain.mind else { return (None, false) };
+        // Соседи думают в разные такты: нагрузка ровнее.
+        if mind.auto && self.tick.wrapping_add(self.tanks[i].id).is_multiple_of(EVERY) {
+            let (mut grid, mut facts) = (std::mem::take(&mut mind.grid), std::mem::take(&mut mind.facts));
+            self.observe(i, mind, None, &mut grid, &mut facts);
+            mind.act = Net::get().decide(&grid, &facts, &mut self.rng);
+            (mind.grid, mind.facts) = (grid, facts);
+            self.tanks[i].kit.asked = mind.act.build;
+        }
+        (mind.act.dir(), mind.act.fire)
+    }
+
     /// Что сейчас знает танк `i`. `goal` — куда ехать, если дел нет (при
     /// обучении на примерах — цель учителя).
     pub(super) fn observe(

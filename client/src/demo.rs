@@ -14,13 +14,15 @@ pub fn folder() -> PathBuf {
     crate::profile::dir().unwrap_or_default().join("demos")
 }
 
-/// Самая свежая из скачанных записей.
+/// Самая свежая запись: из скачанных и из папки `demos` рядом.
 pub fn latest() -> io::Result<PathBuf> {
-    let files = std::fs::read_dir(folder())?.flatten().map(|e| e.path());
+    let folders = [folder(), "demos".into()];
+    let files = folders.iter().filter_map(|f| std::fs::read_dir(f).ok()).flatten().flatten();
     files
+        .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "demo"))
         .max_by_key(|p| p.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "скачанных записей пока нет"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "записей пока нет"))
 }
 
 /// Чаще сервер куски не отдаёт.

@@ -2,3 +2,4 @@
 /data
 /demos
 __pycache__
+/train/runs

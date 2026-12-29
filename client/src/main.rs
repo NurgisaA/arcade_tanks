@@ -31,7 +31,7 @@ const HELP: &str = "\
 Танчики — сетевая аркада в терминале
 
 Использование: tanks [адрес[:порт][#код сервера]] [--name ИМЯ]
-               tanks --solo [--skill easy|normal|hard]
+               tanks --solo [--skill easy|normal|hard|neuro]
                                  игра с ботами без отдельного сервера
                tanks --demo [ФАЙЛ]
                                  запись боя; без имени — последняя скачанная

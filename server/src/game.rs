@@ -318,7 +318,7 @@ impl Game {
 
     pub fn with_skill(mut self, skill: Skill) -> Self {
         self.skill = skill;
-        self.tanks.iter_mut().filter_map(|t| t.bot.as_mut()).for_each(|b| b.skill = skill);
+        self.tanks.iter_mut().filter_map(|t| t.bot.as_mut()).for_each(|b| b.set_skill(skill));
         self
     }
 

@@ -18,6 +18,7 @@ fn skill_name(skill: Skill) -> &'static str {
         Skill::Easy => "easy",
         Skill::Normal => "normal",
         Skill::Hard => "hard",
+        Skill::Neuro => "neuro",
     }
 }
 

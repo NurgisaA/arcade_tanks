@@ -21,7 +21,7 @@ fn ability(skill: Skill) -> Ability {
     match skill {
         Skill::Easy => Ability { fire: 0.045, think: 14..24, dodge: 0, builds: false },
         Skill::Normal => Ability { fire: 0.07, think: 8..14, dodge: 0, builds: true },
-        Skill::Hard => Ability { fire: 0.11, think: 6..10, dodge: 20, builds: true },
+        Skill::Hard | Skill::Neuro => Ability { fire: 0.11, think: 6..10, dodge: 20, builds: true },
     }
 }
 
@@ -176,7 +176,14 @@ pub(super) struct BotBrain {
 
 impl BotBrain {
     pub(super) fn new(persona: Persona, skill: Skill) -> Self {
-        Self { persona, skill, ..Default::default() }
+        let mut brain = Self { persona, ..Default::default() };
+        brain.set_skill(skill);
+        brain
+    }
+
+    pub(super) fn set_skill(&mut self, skill: Skill) {
+        self.skill = skill;
+        self.mind = (skill == Skill::Neuro).then(|| Box::new(neural::Mind::thinking()));
     }
 
     #[cfg(feature = "gym")]
@@ -218,7 +225,7 @@ impl Game {
         }
         let Some(mut brain) = self.tanks[i].bot.take() else { return };
         let (want, fire) = match brain.mind.as_ref().filter(|_| !brain.watched) {
-            Some(mind) => mind.held(),
+            Some(_) => self.neuro_think(i, &mut brain),
             None => self.bot_decide(i, &mut brain),
         };
         let t = &mut self.tanks[i];
