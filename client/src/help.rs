@@ -128,13 +128,13 @@ fn terrain(f: &mut Frame, area: Rect, tick: u32) -> u16 {
         (Icon::Tile(Tile::Water), "вода", "снаряды пролетают"),
         (Icon::Tile(Tile::Bush), "кусты", "прячут танк"),
         (Icon::Tile(Tile::Barrel), "бочка", "взрыв рядом с врагом"),
-        (Icon::Flag, "флаг", "везите на свою базу"),
-        (Icon::High, "высота", "снизу бьют лишь край"),
-        (Icon::Tile(Tile::Ramp), "пандус", "въезд на высоту"),
+        (Icon::Tile(Tile::Bridge), "мост, туннель", "едут и сверху, и снизу"),
+        (Icon::High, "высота", "стреляют и видят с края"),
+        (Icon::Tile(Tile::Ramp), "пандус", "въезд, видно дальше"),
         (Icon::Tile(Tile::PortalA), "портал", "выезд — у такого же"),
         (Icon::Tile(Tile::Repair), "ремонт", "стойте и не стреляйте"),
-        (Icon::Tile(Tile::Road), "дорога", "едете быстрее"),
-        (Icon::Tile(Tile::Mud), "грязь", "едете медленнее"),
+        (Icon::Tile(Tile::Road), "дорога", "быстрее, а по грязи — тише"),
+        (Icon::Flag, "флаг", "везите на свою базу"),
     ];
     let card = |(icon, title, text): (Icon, &str, &str)| Card {
         icon,
@@ -180,7 +180,7 @@ pub fn draw(f: &mut Frame, page: usize, mode: Option<Mode>, releases: bool, tips
         _ => terrain(f, text, tick),
     };
     let note = match page {
-        2 => "Штурмовик самый быстрый, снайпер самый медленный. Врагов дальше обзора не видно.",
+        2 => "Обзор — вперёд; по бокам и сзади видно вдвое ближе, за стенами не видно вовсе.",
         3 => "Временные усиления действуют 10 секунд.",
         _ => "",
     };

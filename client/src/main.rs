@@ -1,5 +1,6 @@
 mod app;
 mod controls;
+mod fog;
 mod help;
 mod net;
 mod points;

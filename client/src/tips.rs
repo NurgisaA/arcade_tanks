@@ -100,8 +100,20 @@ const TIPS: &[Tip] = &[
     Tip {
         id: "ramp",
         keys: "",
-        text: "Светлая площадка — высота: въезд по пандусу, а снизу бьют только край",
+        text: "Пандус ведёт на высоту, и с него видно дальше. Стрелять вниз — с края",
         when: |c| c.near(Tile::Ramp),
+    },
+    Tip {
+        id: "fog",
+        keys: "",
+        text: "Вы видите то, что впереди, и немного вокруг. За углом может ждать враг",
+        when: |c| c.alive(),
+    },
+    Tip {
+        id: "span",
+        keys: "",
+        text: "По мосту и под ним ездят разные танки: друг друга они не видят",
+        when: |c| c.near(Tile::Bridge) || c.near(Tile::Tunnel),
     },
     Tip {
         id: "barrel",
@@ -223,6 +235,9 @@ mod tests {
             site: None,
             cam_x: 0,
             cam_y: 0,
+            cam_dir: Dir::Up,
+            cam_up: false,
+            view: 70,
         };
         Snapshot {
             tick: 0,
@@ -258,7 +273,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(shown, ["drive", "fire", "goal-ctf", "calls", "view", "help"]);
+        assert_eq!(shown, ["drive", "fire", "goal-ctf", "fog", "calls", "view", "help"]);
         assert!(tips.text().is_none());
     }
 

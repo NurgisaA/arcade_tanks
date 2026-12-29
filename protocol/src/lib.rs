@@ -10,9 +10,10 @@ use std::io;
 pub mod crypto;
 mod mapfile;
 pub mod motion;
+pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 11;
+pub const VERSION: u16 = 12;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -38,6 +39,15 @@ pub enum Dir {
 
 impl Dir {
     pub const ALL: [Dir; 4] = [Dir::Up, Dir::Down, Dir::Left, Dir::Right];
+
+    pub fn back(self) -> Dir {
+        match self {
+            Dir::Up => Dir::Down,
+            Dir::Down => Dir::Up,
+            Dir::Left => Dir::Right,
+            Dir::Right => Dir::Left,
+        }
+    }
 
     pub fn delta(self) -> (i32, i32) {
         match self {
@@ -119,6 +129,10 @@ pub enum Tile {
     PortalA,
     PortalB,
     PortalC,
+    /// Два проезда друг над другом. Мост стоит над низиной, туннель проложен
+    /// под высотой; правила у них одни.
+    Bridge,
+    Tunnel,
 }
 
 impl Tile {
@@ -127,6 +141,12 @@ impl Tile {
     }
     pub fn blocks_bullet(self) -> bool {
         matches!(self, Tile::Brick | Tile::CrackedBrick | Tile::Steel | Tile::Barrel)
+    }
+    pub fn is_span(self) -> bool {
+        matches!(self, Tile::Bridge | Tile::Tunnel)
+    }
+    pub fn blocks_sight(self) -> bool {
+        matches!(self, Tile::Brick | Tile::CrackedBrick | Tile::Steel)
     }
     pub fn is_portal(self) -> bool {
         matches!(self, Tile::PortalA | Tile::PortalB | Tile::PortalC)
@@ -416,6 +436,8 @@ pub struct TankView {
     pub x: i16,
     pub y: i16,
     pub dir: Dir,
+    /// На верхнем уровне.
+    pub up: bool,
     pub team: Team,
     pub class: Class,
     /// Под невидимостью (приходит только своим и тем, кто его раскрыл).
@@ -540,6 +562,10 @@ pub struct You {
     pub site: Option<((u16, u16), u8)>,
     pub cam_x: i16,
     pub cam_y: i16,
+    /// Куда и как далеко смотрит камера.
+    pub cam_dir: Dir,
+    pub cam_up: bool,
+    pub view: i16,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]

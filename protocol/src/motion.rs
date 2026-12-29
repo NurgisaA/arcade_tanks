@@ -6,34 +6,88 @@ use crate::{Class, Dir, MapData, Tile, TANK, TILE};
 /// Сотых долей пикселя в пикселе: в них измеряется скорость.
 pub const SUBPIXEL: i32 = 100;
 
+/// На чём стоит танк: какие уровни ему здесь доступны.
+struct Footing {
+    low: bool,
+    up: bool,
+    ramp: bool,
+}
+
 /// То, по чему едут танки: клетки и высоты.
+///
+/// Уровней два. На обычной клетке он один, у моста и туннеля — оба сразу, а
+/// пандус переводит с одного на другой.
 pub trait Ground {
     fn tile(&self, tx: i32, ty: i32) -> Tile;
     fn high(&self, tx: i32, ty: i32) -> bool;
 
-    /// Нет ли между соседними клетками обрыва.
-    fn level(&self, a: (i32, i32), b: (i32, i32)) -> bool {
-        let ramp = |(x, y)| self.tile(x, y) == Tile::Ramp;
-        self.high(a.0, a.1) == self.high(b.0, b.1) || ramp(a) || ramp(b)
+    /// Есть ли у клетки этот уровень.
+    fn supports(&self, (x, y): (i32, i32), up: bool) -> bool {
+        let t = self.tile(x, y);
+        t == Tile::Ramp || t.is_span() || self.high(x, y) == up
     }
 
-    /// Помещается ли танк с левым верхним углом в точке (x, y): ни препятствий,
-    /// ни обрыва под ним. Пандус подходит к обеим высотам.
-    fn tank_fits(&self, x: i32, y: i32) -> bool {
+    /// Можно ли проехать между соседними клетками по этому уровню. Под мост и
+    /// в туннель с пандуса не попасть: он ведёт наверх.
+    fn joined(&self, a: (i32, i32), b: (i32, i32), up: bool) -> bool {
+        let (ta, tb) = (self.tile(a.0, a.1), self.tile(b.0, b.1));
+        let sealed = !up && (ta == Tile::Ramp && tb.is_span() || tb == Tile::Ramp && ta.is_span());
+        self.supports(a, up) && self.supports(b, up) && !sealed
+    }
+
+    /// Обрыв между поверхностями соседних клеток: у моста и туннеля это верх.
+    fn cliff(&self, a: (i32, i32), b: (i32, i32)) -> bool {
+        let top = |(x, y)| self.high(x, y) || self.tile(x, y).is_span();
+        let ramp = |(x, y)| self.tile(x, y) == Tile::Ramp;
+        top(a) != top(b) && !ramp(a) && !ramp(b)
+    }
+
+    /// `None` — танк с углом в (x, y) упёрся бы в препятствие.
+    #[doc(hidden)]
+    #[allow(private_interfaces)]
+    fn footing(&self, x: i32, y: i32) -> Option<Footing> {
         let (x0, y0) = (x.div_euclid(TILE), y.div_euclid(TILE));
         let (x1, y1) = ((x + TANK - 1).div_euclid(TILE), (y + TANK - 1).div_euclid(TILE));
-        let mut stands = None;
-        for (tx, ty) in (y0..=y1).flat_map(|ty| (x0..=x1).map(move |tx| (tx, ty))) {
-            let tile = self.tile(tx, ty);
+        let mut f = Footing { low: true, up: true, ramp: false };
+        let mut span = false;
+        for c in (y0..=y1).flat_map(|ty| (x0..=x1).map(move |tx| (tx, ty))) {
+            let tile = self.tile(c.0, c.1);
             if tile.blocks_tank() {
-                return false;
+                return None;
             }
-            let high = self.high(tx, ty);
-            if tile != Tile::Ramp && *stands.get_or_insert(high) != high {
-                return false;
-            }
+            f.low &= self.supports(c, false);
+            f.up &= self.supports(c, true);
+            f.ramp |= tile == Tile::Ramp;
+            span |= tile.is_span();
         }
-        true
+        f.low &= !(f.ramp && span);
+        Some(f)
+    }
+
+    /// Помещается ли танк хоть на каком-нибудь уровне.
+    fn tank_fits(&self, x: i32, y: i32) -> bool {
+        self.footing(x, y).is_some_and(|f| f.low || f.up)
+    }
+
+    /// Уровень танка после переезда из `from` в `to`; `None` — не проехать.
+    /// Сменить уровень можно только с пандуса.
+    fn climb(&self, from: (i32, i32), up: bool, to: (i32, i32)) -> Option<bool> {
+        let f = self.footing(to.0, to.1)?;
+        let at = |up| if up { f.up } else { f.low };
+        if at(up) {
+            return Some(up);
+        }
+        (at(!up) && self.on_ramp(from)).then_some(!up)
+    }
+
+    /// Касается ли танк пандуса.
+    fn on_ramp(&self, (x, y): (i32, i32)) -> bool {
+        self.footing(x, y).is_some_and(|f| f.ramp)
+    }
+
+    /// Мешают ли друг другу танки: один под мостом, другой на нём — нет.
+    fn same_floor(&self, a: ((i32, i32), bool), b: ((i32, i32), bool)) -> bool {
+        a.1 == b.1 || self.on_ramp(a.0) || self.on_ramp(b.0)
     }
 
     /// Клетка под серединой танка: по ней считается скорость.
@@ -63,30 +117,35 @@ pub fn overlap(a: (i32, i32), b: (i32, i32)) -> bool {
     (a.0 - b.0).abs() < TANK && (a.1 - b.1).abs() < TANK
 }
 
-/// Новое место после сдвига на один пиксель. Упёршись в угол, танк сам
-/// доворачивает в проезд. `others` — остальные живые танки.
+/// Новое место и уровень после сдвига на один пиксель. Упёршись в угол, танк
+/// сам доворачивает в проезд. `others` — остальные живые танки.
 pub fn advance(
-    (x, y): (i32, i32),
+    ground: &impl Ground,
+    ((x, y), up): ((i32, i32), bool),
     d: Dir,
-    fits: impl Fn(i32, i32) -> bool,
-    mut others: impl Iterator<Item = (i32, i32)>,
-) -> (i32, i32) {
+    mut others: impl Iterator<Item = ((i32, i32), bool)>,
+) -> ((i32, i32), bool) {
+    let stay = ((x, y), up);
     let (dx, dy) = d.delta();
-    let next = if fits(x + dx, y + dy) {
+    let climb = |to| ground.climb((x, y), up, to);
+    let next = if climb((x + dx, y + dy)).is_some() {
         (x + dx, y + dy)
     } else {
         let snap = |v: i32| (v + TILE / 2).div_euclid(TILE) * TILE;
         let (ax, ay) = if dx == 0 { (snap(x), y) } else { (x, snap(y)) };
-        if (ax, ay) == (x, y) || !fits(ax + dx, ay + dy) {
-            return (x, y);
+        if (ax, ay) == (x, y) || climb((ax + dx, ay + dy)).is_none() {
+            return stay;
         }
         (x + (ax - x).signum(), y + (ay - y).signum())
     };
+    let Some(level) = climb(next) else { return stay };
     // Уже наехавшим друг на друга танкам разъезжаться не мешаем.
-    if fits(next.0, next.1) && !others.any(|o| overlap(o, next) && !overlap(o, (x, y))) {
-        next
+    let blocked =
+        others.any(|o| overlap(o.0, next) && !overlap(o.0, (x, y)) && ground.same_floor(o, (next, level)));
+    if blocked {
+        stay
     } else {
-        (x, y)
+        (next, level)
     }
 }
 
@@ -104,42 +163,6 @@ impl Ground for MapData {
     }
 }
 
-/// Полёт снаряда над обрывами. Сверху вниз он летит свободно, а снизу достаёт
-/// только до крайней клетки высоты: дальше танки снизу не видны.
-#[derive(Clone, Copy, Debug)]
-pub struct Flight {
-    high: bool,
-    /// Последняя клетка, над которой пролетел.
-    cell: (i32, i32),
-    /// Крайняя клетка высоты, задетая снизу.
-    edge: Option<(i32, i32)>,
-}
-
-impl Flight {
-    pub fn new(g: &impl Ground, cell: (i32, i32)) -> Self {
-        // С пандуса стреляют и вверх, и вниз.
-        let high = g.high(cell.0, cell.1) || g.tile(cell.0, cell.1) == Tile::Ramp;
-        Self { high, cell, edge: None }
-    }
-
-    /// Снаряд влетает в клетку; `false` — врезался в склон.
-    pub fn enter(&mut self, g: &impl Ground, cell: (i32, i32)) -> bool {
-        if cell == self.cell {
-            return true;
-        }
-        self.cell = cell;
-        if g.tile(cell.0, cell.1) == Tile::Ramp {
-            return true;
-        }
-        match (self.high, g.high(cell.0, cell.1)) {
-            (true, high) => self.high = high,
-            (false, false) => self.edge = None,
-            (false, true) => return self.edge.replace(cell).is_none(),
-        }
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,38 +175,37 @@ mod tests {
         MapData { name: "x".into(), w: 20, h: 10, tiles, high, ..Default::default() }
     }
 
-    fn drive(m: &MapData, mut p: (i32, i32), d: Dir, n: usize) -> (i32, i32) {
-        for _ in 0..n {
-            p = advance(p, d, |x, y| m.tank_fits(x, y), std::iter::empty());
-        }
-        p
+    fn drive(m: &MapData, p: (i32, i32), up: bool, d: Dir) -> ((i32, i32), bool) {
+        (0..60).fold((p, up), |at, _| advance(m, at, d, std::iter::empty()))
     }
 
     #[test]
     fn heights_are_reached_only_by_the_ramp() {
         let m = cliff();
-        assert_eq!(drive(&m, (10, 30), Dir::Right, 60), (25, 30), "упёрся в склон");
-        assert_eq!(drive(&m, (10, 15), Dir::Right, 60), (70, 15), "въехал по пандусу");
-        assert_eq!(drive(&m, (70, 15), Dir::Left, 60), (10, 15), "и съехал");
-        assert_eq!(drive(&m, (70, 30), Dir::Left, 60), (30, 30), "с обрыва не падает");
+        assert_eq!(drive(&m, (10, 30), false, Dir::Right), ((25, 30), false), "упёрся в склон");
+        assert_eq!(drive(&m, (10, 15), false, Dir::Right), ((70, 15), true), "въехал по пандусу");
+        assert_eq!(drive(&m, (70, 15), true, Dir::Left), ((10, 15), false), "и съехал");
+        assert_eq!(drive(&m, (70, 30), true, Dir::Left), ((30, 30), true), "с обрыва не падает");
     }
 
     #[test]
-    fn bullets_fly_down_but_not_up() {
-        let m = cliff();
-        let reach = |from: i32, to: i32, y: i32| {
-            let mut f = Flight::new(&m, (from, y));
-            let step = (to - from).signum();
-            let mut x = from;
-            while x != to && f.enter(&m, (x + step, y)) {
-                x += step;
-            }
-            x
-        };
-        assert_eq!(reach(12, 0, 7), 0, "сверху вниз");
-        assert_eq!(reach(0, 12, 7), 6, "снизу — только до края");
-        assert_eq!(reach(5, 12, 3), 12, "с пандуса — вверх");
-        assert_eq!(reach(5, 0, 3), 0, "и вниз");
+    fn bridges_have_two_floors() {
+        // Мост: пандус, четыре клетки, пандус; вокруг низина.
+        let mut m = cliff();
+        m.high.clear();
+        for x in 5..11 {
+            m.tiles[3 * 20 + x] = if x == 5 || x == 10 { Tile::Ramp } else { Tile::Bridge };
+        }
+        assert_eq!(drive(&m, (5, 15), false, Dir::Right), ((65, 15), false), "по мосту и вниз");
+        let on = (0..20).fold(((25, 15), false), |at, _| advance(&m, at, Dir::Right, std::iter::empty()));
+        assert_eq!(on, ((45, 15), true));
+        assert_eq!(advance(&m, on, Dir::Down, std::iter::empty()), on, "с моста не съехать");
+        assert_eq!(drive(&m, (35, 0), false, Dir::Down), ((35, 45), false), "под мостом");
+        assert_eq!(drive(&m, (35, 15), false, Dir::Left), ((30, 15), false), "под мостом нет пандуса");
+        // Верхний нижнему не мешает, а на одном уровне — мешает.
+        let go = |up| advance(&m, ((35, 10), false), Dir::Down, [((35, 15), up)].into_iter());
+        assert_eq!(go(true), ((35, 11), false));
+        assert_eq!(go(false), ((35, 10), false));
     }
 
     #[test]

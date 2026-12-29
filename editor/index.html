@@ -63,7 +63,7 @@ p.note { color:var(--dim); font-size:12px; margin:6px 0 0; }
 "use strict";
 // Логика карт без интерфейса. Правила те же, что в protocol/src/mapfile.rs;
 // совпадение проверяет editor/test.mjs.
-const TILES = ".#@~*=,/o+xyz", SOLID = "@~o", MAX_SPAWNS = 200;
+const TILES = ".#@~*=,/o+xyz%&", SOLID = "@~o", MAX_SPAWNS = 200;
 const LIMIT = { w:[16,120], h:[12,90] };
 
 function blank(w, h, name = "Моя карта") {
@@ -126,25 +126,34 @@ function format(m) {
   return s;
 }
 
-function links(m, i) {
-  const x = i % m.w, y = (i / m.w) | 0, out = [];
-  const level = j => m.high[i] === m.high[j] || m.t[i] === "/" || m.t[j] === "/";
-  for (const [a, b] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]])
-    if (a >= 0 && b >= 0 && a < m.w && b < m.h && level(b * m.w + a)) out.push(b * m.w + a);
-  if ("xyz".includes(m.t[i])) { const j = m.t.findIndex((c, k) => k !== i && c === m.t[i]); if (j >= 0) out.push(j); }
+const SPAN = "%&";
+/** Есть ли у клетки уровень (0 — низ, 1 — верх). У моста, туннеля и пандуса — оба. */
+const supports = (m, i, up) => m.t[i] === "/" || SPAN.includes(m.t[i]) || +m.high[i] === up;
+/** Под мост и в туннель с пандуса не попасть: он ведёт наверх. */
+const sealed = (a, b) => a === "/" && SPAN.includes(b) || b === "/" && SPAN.includes(a);
+
+/** Куда можно попасть из узла «клетка × 2 + уровень». */
+function links(m, node) {
+  const i = node >> 1, up = node & 1, x = i % m.w, y = (i / m.w) | 0, out = [];
+  for (const [a, b] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+    const j = b * m.w + a;
+    if (a >= 0 && b >= 0 && a < m.w && b < m.h && supports(m, j, up) && (up || !sealed(m.t[i], m.t[j]))) out.push(2 * j + up);
+  }
+  if (m.t[i] === "/") out.push(node ^ 1);
+  if ("xyz".includes(m.t[i])) { const j = m.t.findIndex((c, k) => k !== i && c === m.t[i]); if (j >= 0) out.push(2 * j + +m.high[j]); }
   return out;
 }
 
 /** Самая большая связная область. */
 function reachable(m) {
-  const area = new Int32Array(m.t.length); let best = 0, size = 0;
+  const area = new Int32Array(2 * m.t.length); let best = 0, size = 0;
   for (let s = 0; s < area.length; s++) {
-    if (area[s] || SOLID.includes(m.t[s])) continue;
+    if (area[s] || SOLID.includes(m.t[s >> 1]) || !supports(m, s >> 1, s & 1)) continue;
     const stack = [s]; let n = 0; area[s] = s + 1;
-    while (stack.length) { n++; for (const j of links(m, stack.pop())) if (!area[j] && !SOLID.includes(m.t[j])) { area[j] = s + 1; stack.push(j); } }
+    while (stack.length) { n++; for (const j of links(m, stack.pop())) if (!area[j] && !SOLID.includes(m.t[j >> 1])) { area[j] = s + 1; stack.push(j); } }
     if (n > size) { best = s + 1; size = n; }
   }
-  return Array.from(area, a => best !== 0 && a === best);
+  return m.t.map((_, i) => best !== 0 && (area[2 * i] === best || area[2 * i + 1] === best));
 }
 
 function roomy(m, reach, [px, py]) {
@@ -246,11 +255,11 @@ function resized(m, w, h) {
 const $ = id => document.getElementById(id), KEY = "tanks-map";
 const GROUPS = {
   tiles:[[".","Пол"],["#","Кирпич"],["@","Сталь"],["~","Вода"],["*","Кусты"],["o","Бочка"],["=","Дорога"],[",","Грязь"],["+","Ремонт"],["x","Портал 1"],["y","Портал 2"],["z","Портал 3"]],
-  heights:[["up","Поднять"],["down","Опустить"],["/","Пандус"]],
+  heights:[["up","Поднять"],["down","Опустить"],["/","Пандус"],["%","Мост"],["&","Туннель"]],
   marks:[["R","База красных"],["B","База синих"],["r","Зона красных"],["b","Зона синих"],["s","Общая зона"],["point","Точка"]],
   brushes:[["pen","Кисть"],["rect","Прямоугольник"],["fill","Заливка"]],
 };
-const COLOR = { ".":"#1f1f28", "#":"#c46238", "@":"#929aaa", "~":"#2258b0", "*":"#30763a", "=":"#4a4643", ",":"#4e3923", "/":"#80765f", o:"#d63a28", "+":"#1c3a2c", x:"#e15af5", y:"#50dceb", z:"#fabe46" };
+const COLOR = { ".":"#1f1f28", "#":"#c46238", "@":"#929aaa", "~":"#2258b0", "*":"#30763a", "=":"#4a4643", ",":"#4e3923", "/":"#80765f", o:"#d63a28", "+":"#1c3a2c", x:"#e15af5", y:"#50dceb", z:"#fabe46", "%":"#966e44", "&":"#504b64" };
 const ZONE = { r:"#ff5a5a", b:"#5a96ff", s:"#ffffff" };
 let map, tool = "#", brush = "pen", undo = [], redo = [], drag = null, hover = null, fault = null;
 
@@ -262,6 +271,8 @@ function cellArt(g, m, x, y, s) {
   if (c === "@") { g.fillStyle = "#c8d0dc"; g.fillRect(X, Y, s, s / 6); g.fillRect(X, Y, s / 6, s); }
   if (c === "~") line("#78bef0", [.1,.35],[.5,.35],[.5,.7],[.9,.7]);
   if (c === "/") line("#e8dcb4", [0,.25],[1,.25],[0,.55],[1,.55],[0,.85],[1,.85]);
+  if (c === "%") line("#d6b076", [0,.1],[1,.1],[0,.9],[1,.9],[.33,.1],[.33,.9],[.66,.1],[.66,.9]);
+  if (c === "&") { g.fillStyle = "#08080c"; g.beginPath(); g.arc(X + s / 2, Y + s * .65, s * .3, Math.PI, 0); g.fill(); }
   if (c === "=") line("#8a8272", [.15,.5],[.45,.5],[.65,.5],[.95,.5]);
   if (c === "+") line("#78fa96", [.5,.15],[.5,.85],[.15,.5],[.85,.5]);
   if (c === "o") { g.fillStyle = "#ffe05a"; g.beginPath(); g.arc(X + s / 2, Y + s / 2, s / 5, 0, 7); g.fill(); }

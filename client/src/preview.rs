@@ -45,6 +45,8 @@ pub fn shrink(map: &MapData, k: f32) -> (i32, i32, Vec<Rgb>) {
                     high += map.high(tx as i32, ty as i32) as i32;
                     match map.tiles[ty * map.w as usize + tx] {
                         Tile::Floor | Tile::Road | Tile::Mud | Tile::Ramp => {}
+                        // Мост и туннель сверху — такая же высота.
+                        Tile::Bridge | Tile::Tunnel => high += 1,
                         Tile::Repair => mark = Some(REPAIR),
                         Tile::PortalA | Tile::PortalB | Tile::PortalC => mark = Some(PORTAL),
                         Tile::Brick | Tile::CrackedBrick | Tile::Barrel => count[0] += 1,

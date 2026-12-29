@@ -95,12 +95,16 @@ impl Game {
         // Только о видимых врагах: отказ не должен выдавать спрятавшихся.
         let newborn = |t: &&Tank| t.alive && t.protection > 0 && t.enemy_of(me.id, me.team);
         let mut newborns = self.tanks.iter().filter(newborn);
-        if newborns.any(|t| near(t.center(), SPAWN_ROOM) && self.sees(me, me.center(), t)) {
+        if newborns.any(|t| near(t.center(), SPAWN_ROOM) && self.sees(me, t)) {
             return Some("Враг только появился: подождите");
         }
         let busy = self.tanks.iter().any(|t| t.alive && t.overlaps(x, y));
         let loot = self.pickups.iter().any(|p| near((p.x, p.y), 0));
-        (self.map.tile(tx, ty) != Tile::Floor || busy || loot).then_some("Здесь не построить")
+        // Через обрыв и из-под моста не строят.
+        let (cx, cy) = me.center();
+        let cell = (cx.div_euclid(TILE), cy.div_euclid(TILE));
+        let apart = !self.map.joined(cell, (tx, ty), me.up);
+        (self.map.tile(tx, ty) != Tile::Floor || apart || busy || loot).then_some("Здесь не построить")
     }
 
     /// Запас и стройка. Возвращает true, если танк занят и ничего другого

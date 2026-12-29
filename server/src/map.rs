@@ -152,50 +152,62 @@ impl Map {
         self.tiles.iter().zip(reach).all(|(t, r)| r || matches!(t, Tile::Steel | Tile::Water))
     }
 
-    fn neighbours(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+    /// Соседние узлы (клетка, уровень): по земле, по пандусу и через портал.
+    /// Дороги двусторонние, поэтому годятся и для поиска от цели.
+    fn neighbours(&self, i: usize, up: bool) -> impl Iterator<Item = (usize, bool)> + '_ {
         let (x, y) = (i as i32 % self.w, i as i32 / self.w);
-        [(0, -1), (0, 1), (-1, 0), (1, 0)]
-            .into_iter()
-            .filter_map(move |(dx, dy)| {
-                self.index(x + dx, y + dy).filter(|_| self.level((x, y), (x + dx, y + dy)))
-            })
-            .chain(self.portals.iter().filter(move |p| p.0 == i).map(|p| p.1))
+        let near = [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().filter_map(move |(dx, dy)| {
+            let to = (x + dx, y + dy);
+            self.index(to.0, to.1).filter(|_| self.joined((x, y), to, up)).map(|j| (j, up))
+        });
+        let ramp = (self.tiles[i] == Tile::Ramp).then_some((i, !up));
+        let portal = self.portals.iter().filter(move |p| p.0 == i);
+        near.chain(ramp).chain(portal.map(|p| (p.1, self.high.get(p.1) == Some(&true))))
     }
 
-    /// Первая клетка кратчайшего пути; кирпич проходим, но «дорогой».
-    pub fn next_step(&self, from: (i32, i32), to: (i32, i32)) -> Option<(i32, i32)> {
+    /// Первая клетка кратчайшего пути; кирпич проходим, но «дорогой». `up` —
+    /// уровень, на котором стоим сейчас.
+    pub fn next_step(&self, from: (i32, i32), up: bool, to: (i32, i32)) -> Option<(i32, i32)> {
         let (start, goal) = (self.index(from.0, from.1)?, self.index(to.0, to.1)?);
         if start == goal {
             return None;
         }
         // Ищем от цели к старту: тогда предок старта и есть нужный шаг.
-        let mut dist = vec![u32::MAX; self.tiles.len()];
-        let mut heap = BinaryHeap::from([Reverse((0u32, goal))]);
-        dist[goal] = 0;
-        while let Some(Reverse((d, i))) = heap.pop() {
-            if i == start {
+        let mut dist = vec![[u32::MAX; 2]; self.tiles.len()];
+        let mut heap = BinaryHeap::new();
+        for level in [false, true].into_iter().filter(|l| self.supports(to, *l)) {
+            dist[goal][level as usize] = 0;
+            heap.push(Reverse((0u32, goal, level)));
+        }
+        while let Some(Reverse((d, i, level))) = heap.pop() {
+            if (i, level) == (start, up) {
                 break;
             }
-            if d > dist[i] {
+            if d > dist[i][level as usize] {
                 continue;
             }
-            for j in self.neighbours(i) {
+            for (j, l) in self.neighbours(i, level) {
                 let cost = match self.tiles[j] {
                     t if !t.open() && j != start => continue,
+                    _ if j == i => 0, // сменили уровень на пандусе
                     Tile::Brick => 24,
                     Tile::CrackedBrick => 12,
                     Tile::Mud => 7,
                     Tile::Road => 3,
                     _ => 4,
                 };
-                if d + cost < dist[j] {
-                    dist[j] = d + cost;
-                    heap.push(Reverse((d + cost, j)));
+                if d + cost < dist[j][l as usize] {
+                    dist[j][l as usize] = d + cost;
+                    heap.push(Reverse((d + cost, j, l)));
                 }
             }
         }
-        let best = self.neighbours(start).min_by_key(|&j| dist[j])?;
-        (dist[best] != u32::MAX).then_some((best as i32 % self.w, best as i32 / self.w))
+        // На пандусе открыты дороги обоих уровней.
+        let ramp = self.tiles[start] == Tile::Ramp;
+        let ways = [up, !up].into_iter().take(1 + ramp as usize);
+        let next = ways.flat_map(|l| self.neighbours(start, l)).filter(|(j, _)| *j != start);
+        let (best, level) = next.min_by_key(|&(j, l)| dist[j][l as usize])?;
+        (dist[best][level as usize] != u32::MAX).then_some((best as i32 % self.w, best as i32 / self.w))
     }
 }
 
@@ -234,7 +246,7 @@ mod tests {
         }
         let mut p = (0, 0);
         for _ in 0..12 {
-            p = m.next_step(p, (4, 0)).unwrap();
+            p = m.next_step(p, false, (4, 0)).unwrap();
             assert_ne!(m.tile(p.0, p.1), Tile::Steel);
         }
         assert_eq!(p, (4, 0));

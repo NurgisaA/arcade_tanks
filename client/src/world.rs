@@ -8,6 +8,7 @@
 //! соседних пикселей смешиваются по площади (`Canvas::shifted`, `soft`).
 
 use crate::app::Match;
+use crate::fog::under_span;
 use crate::{points, preview};
 use protocol::motion::Ground;
 use protocol::*;
@@ -273,6 +274,21 @@ fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
             let r = (lx - mid).abs().max((ly - mid).abs());
             shade(col, if (r + (tick / 8) as i32) % 2 == 0 { 1.0 } else { 0.45 })
         }
+        // Настил моста: доски поперёк и светлые балки.
+        Tile::Bridge => match (lx + ly) % 3 {
+            _ if n % 13 == 0 => [112, 80, 50],
+            0 => [104, 74, 46],
+            _ => [150, 110, 68],
+        },
+        // Сверху туннель — та же высота, вдоль хода светлые метки.
+        Tile::Tunnel => {
+            let mid = ts / 2;
+            if (lx, ly) == (mid, mid) {
+                [196, 180, 120]
+            } else {
+                [80, 75, 100]
+            }
+        }
         Tile::Bush => match n % 6 {
             0 => [36, 88, 40],
             1 | 2 => [66, 150, 62],
@@ -284,12 +300,12 @@ fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
 
 /// Высота светлее низины, у обрыва светлая кромка, а под ним — тень.
 fn relief(map: &MapData, t: Tile, (x, y): (i32, i32), ts: i32, c: Rgb) -> Rgb {
-    if map.high.is_empty() || t == Tile::Ramp {
+    if t == Tile::Ramp {
         return c;
     }
     let (tx, ty) = (x / ts, y / ts);
-    let drop = |dx: i32, dy: i32| !map.level((tx, ty), (tx + dx, ty + dy));
-    if !map.high(tx, ty) {
+    let drop = |dx: i32, dy: i32| map.cliff((tx, ty), (tx + dx, ty + dy));
+    if !map.high(tx, ty) && !t.is_span() {
         // Свет сверху: тень ложится на клетку под обрывом.
         return if y % ts == 0 && drop(0, -1) { shade(c, 0.45) } else { c };
     }
@@ -298,6 +314,10 @@ fn relief(map: &MapData, t: Tile, (x, y): (i32, i32), ts: i32, c: Rgb) -> Rgb {
         || (y % ts == 0 && ty > 0 && drop(0, -1))
         || (y % ts == ts - 1 && ty + 1 < map.h as i32 && drop(0, 1));
     match t {
+        // Въезд в туннель — чёрный проём.
+        Tile::Tunnel if rim => [8, 8, 12],
+        Tile::Bridge if rim => [214, 176, 118],
+        Tile::Bridge | Tile::Tunnel => c,
         _ if rim => [150, 142, 176],
         Tile::Floor => mix(c, [122, 114, 150], 0.6),
         _ => mix(c, [255; 3], 0.1),
@@ -332,6 +352,7 @@ pub fn icon(what: Icon, ts: i32, tick: u32) -> Vec<Line<'static>> {
                 x: 0,
                 y: 0,
                 dir: Dir::Up,
+                up: false,
                 team: Team::Solo,
                 class,
                 ghost: false,
@@ -610,8 +631,15 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
                 let under = (x * FINE_STEPS + qx + FINE_STEPS / 2, y * FINE_STEPS + qy + FINE_STEPS / 2);
                 let (tx, ty) = whole(under);
                 let inside = (0..w).contains(&x) && (0..h).contains(&y);
-                if inside && tile(tx, ty) == Some(Tile::Bush) {
-                    c.blend(x, y, ground[(y * w + x) as usize], 0.5);
+                let Some(over) = tile(tx, ty).filter(|_| inside) else { continue };
+                let cover = match over {
+                    Tile::Bush => 0.5,
+                    // Свой под мостом — силуэтом сквозь настил.
+                    _ if under_span(map, (tx.div_euclid(ts), ty.div_euclid(ts)), t.up) => 0.55,
+                    _ => 0.0,
+                };
+                if cover > 0.0 {
+                    c.blend(x, y, ground[(y * w + x) as usize], cover);
                 }
             }
         }
@@ -646,15 +674,15 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
             (*call, point(x, y), born.elapsed().as_secs_f32())
         })
         .collect();
-    // Дальше радиуса обзора сервер ничего не присылает — затемняем.
-    let view = s.you.class.stats().view * ts / TILE;
-    let (cx, cy) = whole((scale.corner(m.cam.0) - qx, scale.corner(m.cam.1) - qy));
-    let (cx, cy) = (cx + ts / 2, cy + ts / 2);
+    // Туман: туда, куда танк не смотрит, сервер врагов не присылает.
     for y in 0..h {
         for x in 0..w {
-            let (dx, dy) = (x - cx, y - cy);
-            if dx * dx + dy * dy > view * view && tile(x + ox, y + oy).is_some() {
-                c.blend(x, y, VOID, 0.55);
+            let (px, py) = (x + ox, y + oy);
+            if tile(px, py).is_some() {
+                let dark = 1.0 - m.fog.light(px.div_euclid(ts), py.div_euclid(ts));
+                if dark > 0.0 {
+                    c.blend(x, y, VOID, 0.6 * dark);
+                }
             }
         }
     }
@@ -769,15 +797,11 @@ pub fn minimap(buf: &mut Buffer, area: Rect, m: &Match, me: u32) {
     // Мировая координата -> пиксель мини-карты.
     let at = |v: i16| (v as f32 / (TILE as f32 * k)) as i32;
 
-    let (cx, cy) = (s.you.cam_x as f32, s.you.cam_y as f32);
-    let view = s.you.class.stats().view as f32;
     for y in 0..ph {
         for x in 0..pw {
             let world = |p: i32| (p as f32 + 0.5) * k * TILE as f32;
             let (wx, wy) = (world(x), world(y));
-            if (wx - cx).powi(2) + (wy - cy).powi(2) <= view * view {
-                c.blend(x, y, [255; 3], 0.16);
-            }
+            c.blend(x, y, [255; 3], 0.18 * m.fog.light(wx as i32 / TILE, wy as i32 / TILE));
             if s.zone
                 .is_some_and(|z| wx < z.x0 as f32 || wx > z.x1 as f32 || wy < z.y0 as f32 || wy > z.y1 as f32)
             {

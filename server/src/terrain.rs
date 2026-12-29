@@ -59,11 +59,13 @@ impl Game {
             [k] if waits(&self.tanks[k]) => {
                 let t = &mut self.tanks[k];
                 (t.x, t.y, t.ported) = (from.0, from.1, true);
+                t.up = self.map.high(from.0 / TILE, from.1 / TILE);
             }
             _ => return,
         }
         let t = &mut self.tanks[i];
         (t.x, t.y, t.ported) = (to.0, to.1, true);
+        t.up = self.map.high(to.0 / TILE, to.1 / TILE);
         for (x, y) in [from, to] {
             self.add_fx(FxKind::Pickup, x + TANK / 2, y + TANK / 2);
         }

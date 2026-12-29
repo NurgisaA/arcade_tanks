@@ -25,6 +25,9 @@ fn ability(skill: Skill) -> Ability {
     }
 }
 
+/// Сколько тактов бот помнит, где видел врага.
+const MEMORY: u32 = 4 * SEC;
+
 /// Дальше этого за ремонтом не едут, в пикселях.
 const PAD_WAY: i32 = 100;
 
@@ -156,6 +159,8 @@ pub(super) struct BotBrain {
     /// Выбранная контрольная точка: по ней товарищи делят поле между собой.
     pub(super) post: Option<usize>,
     want: Option<Dir>,
+    /// Где недавно видел врага и до какого такта об этом помнит.
+    memory: Option<(Point, u32)>,
     /// Соседняя клетка, в которую едем: доехав, сразу выбираем следующую.
     step: Option<Point>,
     last_pos: Point,
@@ -211,7 +216,7 @@ impl Game {
 
     fn bot_decide(&mut self, i: usize, brain: &mut BotBrain) -> (Option<Dir>, bool) {
         let me = &self.tanks[i];
-        let (id, team, pos, center) = (me.id, me.team, (me.x, me.y), me.center());
+        let (id, team, pos, center, up) = (me.id, me.team, (me.x, me.y), me.center(), me.up);
         let range = me.class.stats().range;
         let ability = ability(brain.skill);
         if let Some(away) = self.bot_dodge(me, ability.dodge) {
@@ -222,8 +227,8 @@ impl Game {
         let shot = self
             .tanks
             .iter()
-            .filter(|t| t.alive && t.enemy_of(id, team) && self.sees(me, center, t))
-            .filter_map(|t| self.line_of_fire(center, t).map(|(dir, dist)| (dir, dist, t.id)))
+            .filter(|t| t.alive && t.enemy_of(id, team) && self.sees(me, t))
+            .filter_map(|t| self.line_of_fire(me, t).map(|(dir, dist)| (dir, dist, t.id)))
             .filter(|(_, dist, _)| *dist <= range)
             .min_by_key(|(_, dist, t)| dist - if brain.target == Some(*t) { 15 } else { 0 });
         if let Some(dir) = self.bot_shelter(i, brain).filter(|_| ability.builds) {
@@ -250,6 +255,13 @@ impl Game {
                 let chase = !holding && !matches!(brain.role, Role::Ambush | Role::Defend | Role::Avoid);
                 let far = dist > range * brain.persona.traits().hold / 100;
                 return ((!facing || (chase && far)).then_some(dir), fire);
+            }
+        }
+
+        // Подбили сзади или сбоку, а стрелка не видно — оборачиваемся.
+        if let Some(dir) = self.tanks[i].struck.take() {
+            if shot.is_none() && self.tanks[i].dir != dir && brain.role != Role::Carry {
+                return (Some(dir), false);
             }
         }
 
@@ -290,7 +302,7 @@ impl Game {
             plan_step = true;
         }
         if plan_step {
-            brain.step = brain.goal.and_then(|g| self.map.next_step(here, g));
+            brain.step = brain.goal.and_then(|g| self.map.next_step(here, up, g));
             brain.want = brain
                 .step
                 .and_then(|(nx, ny)| Dir::ALL.into_iter().find(|d| d.delta() == (nx - here.0, ny - here.1)));
@@ -308,10 +320,11 @@ impl Game {
             return None;
         }
         let (cx, cy) = me.center();
+        let eye = self.eye(me);
         let mut threats: Vec<_> = self
             .bullets
             .iter()
-            .filter(|b| me.enemy_of(b.owner, b.team) && Self::in_view(me, (cx, cy), b.x, b.y))
+            .filter(|b| me.enemy_of(b.owner, b.team) && eye.sees_any(&self.map, (b.x, b.y)))
             .filter_map(|b| {
                 let (dx, dy) = b.dir.delta();
                 let (x, y) = (cx - b.x, cy - b.y);
@@ -332,7 +345,8 @@ impl Game {
         }
         sides.into_iter().find(|d| {
             let (dx, dy) = d.delta();
-            (1..=TANK / 2 + 1).all(|k| self.map.tank_fits(me.x + dx * k, me.y + dy * k))
+            (1..=TANK / 2 + 1)
+                .all(|k| self.map.climb((me.x, me.y), me.up, (me.x + dx * k, me.y + dy * k)).is_some())
         })
     }
 
@@ -344,15 +358,14 @@ impl Game {
         if self.tick < brain.build_at || me.kit.blocks == 0 {
             return None;
         }
-        let center = me.center();
         let mut foes = self
             .tanks
             .iter()
-            .filter(|t| t.alive && t.enemy_of(me.id, me.team) && self.sees(me, center, t))
+            .filter(|t| t.alive && t.enemy_of(me.id, me.team) && self.sees(me, t))
             .peekable();
         let dir = match brain.role {
             Role::Retreat | Role::Avoid => {
-                let chasers = foes.filter_map(|t| self.line_of_fire(center, t));
+                let chasers = foes.filter_map(|t| self.line_of_fire(me, t));
                 chasers.filter(|(_, dist)| *dist > 4 * TILE).min_by_key(|(_, dist)| *dist)?.0
             }
             Role::Ambush | Role::Defend if brain.goal.is_none() && foes.peek().is_none() => me.dir,
@@ -362,7 +375,8 @@ impl Game {
     }
 
     /// Направление и дистанция, если по цели можно попасть с места.
-    fn line_of_fire(&self, (cx, cy): Point, t: &Tank) -> Option<(Dir, i32)> {
+    fn line_of_fire(&self, me: &Tank, t: &Tank) -> Option<(Dir, i32)> {
+        let (cx, cy) = me.center();
         let (tx, ty) = t.center();
         let (dx, dy) = (tx - cx, ty - cy);
         let (dir, dist) = if dx.abs() <= 2 {
@@ -380,8 +394,10 @@ impl Game {
             Tile::Barrel => dist - k <= terrain::BLAST - 2,
             _ => true,
         };
-        let mut flight = Flight::new(&self.map, cell(0));
-        (1..=dist).all(|k| flight.enter(&self.map, cell(k)) && clear(cell(k), k)).then_some((dir, dist))
+        let mut flight = Flight::new((cx, cy), me.up);
+        let reaches =
+            (1..=dist).all(|k| flight.enter(&self.map, (cx + sx * k, cy + sy * k)) && clear(cell(k), k));
+        (reaches && flight.hits(&self.map, t.up)).then_some((dir, dist))
     }
 
     // ------------------------------------------------------------ выбор роли и цели
@@ -395,7 +411,13 @@ impl Game {
         let foes = self.visible_foes(me);
         let target = self.choose_target(me, persona, &foes);
         brain.target = target.map(|f| f.id);
-        let prey = target.map(|f| tile_of(f.pos));
+        // Враг скрылся за углом — ещё немного помним, где он был.
+        if let Some(f) = target {
+            brain.memory = Some((tile_of(f.pos), self.tick + MEMORY));
+        }
+        let fresh = |m: &(Point, u32)| self.tick < m.1 && m.0 != tile_of(center);
+        brain.memory = brain.memory.filter(fresh);
+        let prey = brain.memory.map(|m| m.0);
         let finale = self.tanks.iter().filter(|t| t.alive).count() <= FINALE;
 
         if let Some(goal) = self.zone_escape(center, traits.zone_lead) {
@@ -423,10 +445,15 @@ impl Game {
                 brain.role = Role::Retreat;
                 return Some(p);
             }
-            if !foes.is_empty() {
+            // Уходя, врага не видишь — но помнишь, откуда уходишь.
+            let mut from: Vec<Point> = foes.iter().map(|f| tile_of(f.pos)).collect();
+            if from.is_empty() {
+                from.extend(prey);
+            }
+            if !from.is_empty() {
                 let keep = brain.goal.filter(|_| brain.role == Role::Retreat);
                 brain.role = Role::Retreat;
-                return keep.or_else(|| self.flee_goal(center, &foes));
+                return keep.or_else(|| self.flee_goal(center, &from));
             }
         }
         let early = self.mode == Mode::Royale && self.elapsed < ZONE_DELAY + ZONE_SHRINK / 3;
@@ -477,7 +504,7 @@ impl Game {
         let center = me.center();
         self.tanks
             .iter()
-            .filter(|t| t.alive && t.enemy_of(me.id, me.team) && self.sees(me, center, t))
+            .filter(|t| t.alive && t.enemy_of(me.id, me.team) && self.sees(me, t))
             .map(|t| Foe { id: t.id, pos: t.center(), dist: distance(center, t.center()), hp: t.hp as i32 })
             .collect()
     }
@@ -501,11 +528,12 @@ impl Game {
     fn nearest_loot(&self, i: usize, radius: i32, repair_only: bool) -> Option<Point> {
         let me = &self.tanks[i];
         let c = me.center();
+        let eye = self.eye(me);
         let loot = self
             .pickups
             .iter()
             .filter(|p| me.wants(p.kind) && (!repair_only || p.kind == PickupKind::Repair))
-            .filter(|p| Self::in_view(me, c, p.x, p.y) && distance(c, (p.x, p.y)) < radius)
+            .filter(|p| Self::in_reach(&eye, p.x, p.y) && distance(c, (p.x, p.y)) < radius)
             .map(|p| (p.x, p.y));
         // Побитому годится и ремонтная клетка: карту знают все.
         let pads = self.map.tiles.iter().enumerate().filter(|(_, t)| repair_only && **t == Tile::Repair);
@@ -779,9 +807,9 @@ impl Game {
     }
 
     /// Куда отступить: подальше от всех видимых врагов, лучше в кусты.
-    fn flee_goal(&mut self, c: Point, foes: &[Foe]) -> Option<Point> {
+    fn flee_goal(&mut self, c: Point, from: &[Point]) -> Option<Point> {
         self.best_spot(tile_of(c), 12, 16, |g, (x, y)| {
-            let away = foes.iter().map(|f| distance(f.pos, (x * TILE, y * TILE))).min().unwrap_or(0);
+            let away = from.iter().map(|f| distance(*f, (x, y)) * TILE).min().unwrap_or(0);
             away + if g.map.tile(x, y) == Tile::Bush { 20 } else { 0 }
         })
     }

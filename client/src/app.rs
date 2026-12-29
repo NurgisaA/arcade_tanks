@@ -1,10 +1,12 @@
 //! Состояние клиента. Здесь нет игровой логики: только то, что прислал сервер.
 
 use crate::controls::{latin, Controls};
+use crate::fog::Fog;
 use crate::net::{split_code, Conn, Expect, Finder, NetEvent, OpenError};
 use crate::profile::Profile;
 use crate::smooth::{Pos, Smooth};
 use crate::tips::Tips;
+use protocol::sight::Eye;
 use protocol::*;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::{HashMap, VecDeque};
@@ -49,6 +51,8 @@ pub struct Match {
     sent: (Option<Dir>, bool),
     seq: u32,
     smooth: Smooth,
+    pub fog: Fog,
+    lit_at: Instant,
     born: Instant,
 }
 
@@ -439,6 +443,8 @@ impl App {
                     tanks: HashMap::new(),
                     cam: (0.0, 0.0),
                     camera_since: [(0.0, Instant::now()); 2],
+                    fog: Fog::default(),
+                    lit_at: Instant::now(),
                     roster: vec![],
                     feed: VecDeque::new(),
                     fx: vec![],
@@ -833,6 +839,20 @@ impl Match {
             let now = Instant::now();
             self.fx.extend(fx.into_iter().map(|f| (now, f)));
             (self.snap, self.tanks, self.cam) = (Some(frame.snap), frame.tanks, frame.cam);
+            if let Some(s) = &self.snap {
+                // Свой танк поворачивает сразу, не дожидаясь ответа сервера.
+                let near =
+                    |t: &&TankView| (t.x + 2 - s.you.cam_x).abs() <= 1 && (t.y + 2 - s.you.cam_y).abs() <= 1;
+                let tank = s.tanks.iter().find(near);
+                let eye = Eye {
+                    at: (s.you.cam_x as i32, s.you.cam_y as i32),
+                    up: tank.map_or(s.you.cam_up, |t| t.up),
+                    dir: tank.map_or(s.you.cam_dir, |t| t.dir),
+                    range: s.you.view as i32,
+                };
+                self.fog.update(map, eye, now.duration_since(self.lit_at).as_secs_f32());
+                self.lit_at = now;
+            }
             for (since, v) in self.camera_since.iter_mut().zip([self.cam.0, self.cam.1]) {
                 if since.0 != v {
                     *since = (v, now);
@@ -851,12 +871,14 @@ impl Match {
         match msg {
             ServerMsg::Map(mut m) if !m.tiles.is_empty() && m.w as usize * m.h as usize == m.tiles.len() => {
                 self.bases = [None; 2];
+                self.fog = Fog::default();
                 m.name = clean_text(&m.name, MAX_MAP_NAME);
                 self.map = Some(m);
             }
             ServerMsg::Tiles(list) => {
                 if let Some(map) = &mut self.map {
                     for (i, t) in list {
+                        self.fog.stale();
                         if let Some(x) = map.tiles.get_mut(i as usize) {
                             *x = t;
                         }

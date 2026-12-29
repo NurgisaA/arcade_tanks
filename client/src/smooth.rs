@@ -38,6 +38,7 @@ struct Body {
     y: i32,
     acc: i32,
     dir: Dir,
+    up: bool,
 }
 
 pub struct Smooth {
@@ -122,10 +123,10 @@ impl Smooth {
         motion::speed(s.you.class, boosted, carrying, map.under(at))
     }
 
-    fn advance(&self, pos: (i32, i32), d: Dir, map: &MapData) -> (i32, i32) {
+    fn advance(&self, at: ((i32, i32), bool), d: Dir, map: &MapData) -> ((i32, i32), bool) {
         let tanks = self.snaps.back().map_or(&[][..], |s| &s.tanks);
-        let others = tanks.iter().filter(|t| t.id != self.me).map(|t| (t.x as i32, t.y as i32));
-        motion::advance(pos, d, |x, y| map.tank_fits(x, y), others)
+        let others = tanks.iter().filter(|t| t.id != self.me).map(|t| ((t.x as i32, t.y as i32), t.up));
+        motion::advance(map, at, d, others)
     }
 
     fn step(&self, mut b: Body, dir: Option<Dir>, map: &MapData) -> Body {
@@ -135,7 +136,7 @@ impl Smooth {
             b.acc += self.speed((b.x, b.y), map);
             while b.acc >= motion::SUBPIXEL {
                 b.acc -= motion::SUBPIXEL;
-                (b.x, b.y) = self.advance((b.x, b.y), d, map);
+                ((b.x, b.y), b.up) = self.advance(((b.x, b.y), b.up), d, map);
             }
         }
         b
@@ -161,16 +162,16 @@ impl Smooth {
     /// Предсказанное положение с точностью до доли пикселя, без поправки.
     fn own(&self, now: f64, map: &MapData) -> Option<Pos> {
         let b = self.body?;
-        let mut p = (b.x, b.y);
+        let (mut p, mut up) = ((b.x, b.y), b.up);
         let Some(d) = self.held else { return Some((p.0 as f32, p.1 as f32)) };
         let phase = ((now - self.clock) / TICK).clamp(0.0, 1.0) as f32;
         let mut acc = b.acc as f32 + self.speed(p, map) as f32 * phase;
         let unit = motion::SUBPIXEL as f32;
         while acc >= unit {
             acc -= unit;
-            p = self.advance(p, d, map);
+            (p, up) = self.advance((p, up), d, map);
         }
-        let next = self.advance(p, d, map);
+        let (next, _) = self.advance((p, up), d, map);
         let t = acc / unit;
         Some((lerp(p.0 as f32, next.0 as f32, t), lerp(p.1 as f32, next.1 as f32, t)))
     }
@@ -201,6 +202,7 @@ impl Smooth {
         let start = mine.filter(|_| snap.you.alive).map(|t| Body {
             x: t.x as i32,
             y: t.y as i32,
+            up: t.up,
             acc: snap.you.acc,
             dir: t.dir,
         });
@@ -292,7 +294,7 @@ impl Smooth {
             if let Some(mine) = newest.tanks.iter().find(|x| x.id == self.me) {
                 let dir = self.held.filter(|_| newest.you.site.is_none()).unwrap_or(body.dir);
                 let (x, y) = (cam.0.round() as i16, cam.1.round() as i16);
-                snap.tanks.push(TankView { x, y, dir, ..mine.clone() });
+                snap.tanks.push(TankView { x, y, dir, up: body.up, ..mine.clone() });
                 tanks.insert(self.me, cam);
             }
         } else {
@@ -351,9 +353,9 @@ mod tests {
                     motion::speed(Class::Medium, false, false, map.under((self.body.x, self.body.y)));
                 while self.body.acc >= 100 {
                     self.body.acc -= 100;
-                    let fits = |x, y| map.tank_fits(x, y);
-                    let to = motion::advance((self.body.x, self.body.y), d, fits, std::iter::empty());
-                    (self.body.x, self.body.y) = to;
+                    let at = ((self.body.x, self.body.y), self.body.up);
+                    ((self.body.x, self.body.y), self.body.up) =
+                        motion::advance(map, at, d, std::iter::empty());
                 }
             }
             let tank = |id, x, y| TankView {
@@ -361,6 +363,7 @@ mod tests {
                 x: x as i16,
                 y: y as i16,
                 dir: self.body.dir,
+                up: false,
                 team: Team::Solo,
                 class: Class::Medium,
                 ghost: false,
@@ -383,6 +386,9 @@ mod tests {
                 site: None,
                 cam_x: self.body.x as i16 + 2,
                 cam_y: self.body.y as i16 + 2,
+                cam_dir: self.body.dir,
+                cam_up: false,
+                view: 70,
             };
             let snap = Snapshot {
                 tick: self.tick,
@@ -413,7 +419,7 @@ mod tests {
         end: f64,
     ) -> (Vec<(f64, f32, f32)>, f32) {
         let map = map(wall);
-        let body = Body { x: 50, y: 50, acc: 0, dir: Dir::Up };
+        let body = Body { x: 50, y: 50, acc: 0, up: false, dir: Dir::Up };
         let mut host = Host { body, foe: 50, tick: 0, held: None, turn: None, ack: (0, 0) };
         let mut s = Smooth::new(ME, 0.0);
         let mut noise = 7u32;

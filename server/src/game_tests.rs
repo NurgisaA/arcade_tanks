@@ -23,6 +23,7 @@ fn place(g: &mut Game, id: u32, x: i32, y: i32, dir: Dir) {
     let i = g.index_of(id).unwrap();
     let t = &mut g.tanks[i];
     (t.x, t.y, t.dir) = (x, y, dir);
+    t.up = g.map.high((x + TANK / 2) / TILE, (y + TANK / 2) / TILE);
 }
 
 fn tank(g: &Game, id: u32) -> &Tank {
@@ -470,13 +471,14 @@ fn wounded_bots_retreat_according_to_persona() {
         g.tanks[0].hp = 1;
         g.tanks[1].protection = 1000; // чтобы противник дожил до конца проверки
         let (a, b) = (g.tanks[0].id, g.tanks[1].id);
-        place(&mut g, a, 100, 100, Dir::Up);
+        place(&mut g, a, 100, 100, Dir::Right);
         place(&mut g, b, 130, 115, Dir::Up);
         g.step();
         assert_eq!(g.tanks[0].bot.as_ref().unwrap().role == Role::Retreat, flees, "{persona:?}");
         let gap = |g: &Game| (g.tanks[0].x - g.tanks[1].x).abs() + (g.tanks[0].y - g.tanks[1].y).abs();
         let before = gap(&g);
-        (0..60).for_each(|_| g.step());
+        // С запасом: по пути он может заслониться блоком.
+        (0..150).for_each(|_| g.step());
         assert_eq!(gap(&g) > before, flees, "{persona:?}: {before} -> {}", gap(&g));
     }
 }
@@ -488,14 +490,17 @@ fn bots_do_not_know_about_hidden_enemies() {
         set_persona(&mut g, 0, persona);
         (g.tanks[1].bot, g.tanks[1].want) = (None, None);
         let (a, b) = (g.tanks[0].id, g.tanks[1].id);
-        place(&mut g, a, 100, 100, Dir::Up);
+        place(&mut g, a, 100, 100, Dir::Right);
         place(&mut g, b, 130, 115, Dir::Up);
         g.tanks[1].reveal = 0;
         g.map.set(26, 23, Tile::Bush);
         g.step();
         assert_eq!(g.tanks[0].bot.as_ref().unwrap().target, None, "{persona:?}");
         g.tanks[1].reveal = 100;
-        (0..15).for_each(|_| g.step());
+        place(&mut g, a, 100, 100, Dir::Right);
+        g.map.set(26, 23, Tile::Floor);
+        set_persona(&mut g, 0, persona);
+        g.step();
         assert_eq!(g.tanks[0].bot.as_ref().unwrap().target, Some(b), "{persona:?}");
     }
 }
@@ -505,7 +510,7 @@ fn hunter_prefers_wounded_and_team_focuses_one_target() {
     let mut g = bot_match(Mode::Ffa, 3);
     set_persona(&mut g, 0, Persona::Hunter);
     let ids: Vec<u32> = g.tanks.iter().map(|t| t.id).collect();
-    place(&mut g, ids[0], 100, 100, Dir::Up);
+    place(&mut g, ids[0], 100, 100, Dir::Right);
     place(&mut g, ids[1], 120, 110, Dir::Up);
     place(&mut g, ids[2], 125, 115, Dir::Up);
     g.tanks[1].hp = 4;
@@ -520,7 +525,7 @@ fn hunter_prefers_wounded_and_team_focuses_one_target() {
     for (i, x, y) in [(red[0], 100, 100), (red[1], 100, 60), (blue[0], 130, 100 + 12), (blue[1], 120, 112)] {
         set_persona(&mut g, i, Persona::Guardian);
         let id = g.tanks[i].id;
-        place(&mut g, id, x, y, Dir::Up);
+        place(&mut g, id, x, y, Dir::Right);
     }
     let focus = g.tanks[blue[0]].id;
     g.tanks[red[1]].bot.as_mut().unwrap().target = Some(focus);
@@ -1211,7 +1216,7 @@ fn dodging_leaves_the_line_of_fire() {
         pierce: false,
         speed: 2,
         range: 60,
-        flight: Flight::new(&Map::empty(20, 20), (0, 0)),
+        flight: Flight::new((x, y), false),
         gone: false,
     };
     g.bullets.push(shot(cx + 18, cy + 1, Dir::Left));
@@ -1248,9 +1253,11 @@ fn high_ground_is_reached_by_ramps_and_covers_from_below() {
     (0..60).for_each(|_| g.step());
     assert_eq!((tank(&g, 1).x, tank(&g, 2).hp), (45, 4), "ни въехать, ни дострелить");
     g.input(1, None, false);
+    (0..30).for_each(|_| g.step());
+    place(&mut g, 2, 50, 25, Dir::Left);
     g.input(2, None, true);
     (0..60).for_each(|_| g.step());
-    assert!(tank(&g, 1).hp < 4, "сверху вниз — можно");
+    assert!(tank(&g, 1).hp < 4, "сверху вниз — можно, но только с края");
     // К краю высоты снизу достаёт.
     let mut g = duel_on_a_cliff();
     place(&mut g, 1, 30, 25, Dir::Right);
@@ -1261,7 +1268,7 @@ fn high_ground_is_reached_by_ramps_and_covers_from_below() {
     // Путь ведёт через пандус.
     let (mut p, mut ramp) = ((5, 5), false);
     while p != (15, 5) {
-        p = g.map.next_step(p, (15, 5)).unwrap();
+        p = g.map.next_step(p, p.0 >= 10, (15, 5)).unwrap();
         ramp |= p == (9, 10);
     }
     assert!(ramp);
@@ -1291,7 +1298,7 @@ fn portals_move_tanks_once() {
     (g.tanks[0].ported, g.tanks[1].ported) = (false, false);
     g.step();
     assert_eq!((tank(&g, 1).x, tank(&g, 2).x), (25, 100));
-    assert_eq!(g.map.next_step((5, 5), (21, 15)), Some((20, 15)), "боты знают короткий путь");
+    assert_eq!(g.map.next_step((5, 5), false, (21, 15)), Some((20, 15)), "боты знают короткий путь");
 }
 
 #[test]
@@ -1363,4 +1370,66 @@ fn teams_return_near_their_points() {
     let blue = g.tanks.iter().position(|t| t.team == Team::Blue).unwrap();
     (g.tanks[blue].alive, g.tanks[blue].x, g.tanks[blue].y) = (true, c.0, c.1);
     assert!((0..20).filter(|_| near(&mut g)).count() <= 2);
+}
+
+#[test]
+fn enemies_behind_and_around_the_corner_are_not_sent() {
+    let mut g = duel(Mode::Ffa);
+    let sees = |g: &Game| g.snapshot(1).unwrap().tanks.iter().any(|t| t.id == 2);
+    place(&mut g, 1, 80, 50, Dir::Right);
+    place(&mut g, 2, 120, 50, Dir::Up);
+    assert!(sees(&g), "впереди");
+    place(&mut g, 2, 40, 50, Dir::Up);
+    assert!(!sees(&g), "сзади далеко");
+    place(&mut g, 2, 60, 50, Dir::Up);
+    assert!(sees(&g), "сзади рядом");
+    // Сплошная стена заслоняет, а выехавший за угол виден.
+    (6..=11).for_each(|y| g.map.set(20, y, Tile::Brick));
+    place(&mut g, 2, 120, 50, Dir::Up);
+    assert!(!sees(&g), "за стеной");
+    place(&mut g, 2, 90, 80, Dir::Up);
+    place(&mut g, 1, 85, 65, Dir::Right);
+    assert!(sees(&g));
+    // Снаряды за стеной тоже не показываем.
+    place(&mut g, 1, 80, 50, Dir::Right);
+    place(&mut g, 2, 110, 50, Dir::Up);
+    g.input(2, None, true);
+    g.step();
+    assert!(g.bullets.len() == 1 && g.snapshot(1).unwrap().bullets.is_empty());
+}
+
+#[test]
+fn ramp_widens_the_view() {
+    let mut g = duel(Mode::Ffa);
+    let far = Class::Medium.stats().view + 10;
+    place(&mut g, 1, 20, 50, Dir::Right);
+    place(&mut g, 2, 20 + far, 50, Dir::Up);
+    let sees = |g: &Game| g.snapshot(1).unwrap().tanks.iter().any(|t| t.id == 2);
+    assert!(!sees(&g));
+    g.map.set(4, 10, Tile::Ramp);
+    assert!(sees(&g));
+}
+
+#[test]
+fn bridge_carries_two_tanks_at_once() {
+    let mut g = duel(Mode::Ffa);
+    for x in 5..12 {
+        g.map.set(x, 10, if x == 5 || x == 11 { Tile::Ramp } else { Tile::Bridge });
+    }
+    place(&mut g, 1, 15, 50, Dir::Right);
+    place(&mut g, 2, 40, 30, Dir::Down);
+    g.input(1, Some(Dir::Right), false);
+    (0..38).for_each(|_| g.step());
+    g.input(1, None, false);
+    g.input(2, Some(Dir::Down), false);
+    let mut crossed = false;
+    (0..60).for_each(|_| {
+        g.step();
+        crossed |= tank(&g, 1).overlaps(tank(&g, 2).x, tank(&g, 2).y);
+    });
+    assert!(tank(&g, 1).up && !tank(&g, 2).up);
+    assert!(crossed && tank(&g, 2).y > 55, "проехал под мостом: {}", tank(&g, 2).y);
+    // Путь по мосту и под ним — разные дороги.
+    assert_eq!(g.map.next_step((8, 10), false, (8, 13)), Some((8, 11)));
+    assert_ne!(g.map.next_step((8, 10), true, (8, 13)), Some((8, 11)));
 }

@@ -36,7 +36,7 @@ for (const f of readdirSync(join(root, "maps"))) {
 // Случайные карты, нарисованные инструментами редактора: приговор одинаков.
 let seed = 7;
 const rnd = n => (seed = (seed * 48271) % 2147483647) % n;
-const tools = [..."#@~*=,/o+xyzrbsRB.", "up", "up", "down", "point", "point", "erase", "@", "~"];
+const tools = [..."#@~*=,/o+xyzrbsRB.%&%&/", "up", "up", "down", "point", "point", "erase", "@", "~"];
 const verdicts = { ok:0, bad:0 }, reasons = new Set();
 for (let k = 0; k < 400; k++) {
   let m = blank(16 + rnd(30), 12 + rnd(24), "Проба");

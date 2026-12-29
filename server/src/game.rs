@@ -4,7 +4,8 @@
 //! (один такт). Скорость, перезарядка, попадания и счёт считаются здесь.
 
 use crate::map::Map;
-use protocol::motion::{Flight, Ground};
+use protocol::motion::Ground;
+use protocol::sight::{Eye, Flight};
 use protocol::*;
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use std::sync::{Arc, RwLock};
@@ -119,6 +120,8 @@ struct Tank {
     next_class: Class,
     x: i32,
     y: i32,
+    /// На верхнем уровне: на высоте или на мосту, а не под ним.
+    up: bool,
     acc: i32,
     dir: Dir,
     // Намерения. «Защёлки» нужны, чтобы короткое нажатие между тактами не
@@ -141,6 +144,8 @@ struct Tank {
     ported: bool,
     /// Тактов на ремонтной клетке.
     mend: u32,
+    /// Откуда прилетел последний снаряд: бот обернётся.
+    struck: Option<Dir>,
     /// Сколько тактов хозяин без связи; `None` — на месте.
     away: Option<u32>,
     kit: Kit,
@@ -211,6 +216,8 @@ struct Flag {
     pos: (i32, i32),
     carrier: Option<u32>,
     dropped: u32,
+    /// На каком уровне лежит: под мостом или на нём.
+    up: bool,
 }
 
 impl Flag {
@@ -423,6 +430,8 @@ impl Game {
             respawn: 0,
             ported: false,
             mend: 0,
+            up: false,
+            struck: None,
             away: None,
             kit: Kit::new(self.mode),
             watching: None,
@@ -496,7 +505,14 @@ impl Game {
             let bases = self.map.bases;
             for (team, (bx, by)) in [Team::Red, Team::Blue].into_iter().zip(bases) {
                 let home = (bx * TILE + TILE / 2, by * TILE + TILE / 2);
-                self.flags.push(Flag { team, home, pos: home, carrier: None, dropped: 0 });
+                self.flags.push(Flag {
+                    team,
+                    home,
+                    pos: home,
+                    carrier: None,
+                    dropped: 0,
+                    up: self.map.high(bx, by),
+                });
             }
         }
         self.points.clear();
@@ -682,7 +698,8 @@ impl Game {
             t.respawn = SEC; // тесно — попробуем через секунду
             return;
         };
-        (t.ported, t.mend) = (false, 0);
+        (t.ported, t.mend, t.struck) = (false, 0, None);
+        t.up = self.map.high(x / TILE, y / TILE);
         (t.x, t.y, t.acc) = (x, y, 0);
         t.dir = if team == Team::Blue { Dir::Left } else { Dir::Right };
         t.class = t.next_class;
@@ -751,7 +768,7 @@ impl Game {
                 pierce: t.has(PickupKind::Pierce),
                 speed: stats.bullet_speed,
                 range: stats.range,
-                flight: Flight::new(&self.map, (cx.div_euclid(TILE), cy.div_euclid(TILE))),
+                flight: Flight::new((cx, cy), t.up),
                 gone: false,
             });
         }
@@ -759,9 +776,10 @@ impl Game {
 
     fn move_one(&mut self, i: usize, d: Dir) {
         let me = &self.tanks[i];
-        let others = self.tanks.iter().filter(|t| t.alive && t.id != me.id).map(|t| (t.x, t.y));
-        let to = motion::advance((me.x, me.y), d, |x, y| self.map.tank_fits(x, y), others);
-        (self.tanks[i].x, self.tanks[i].y) = to;
+        let others = self.tanks.iter().filter(|t| t.alive && t.id != me.id).map(|t| ((t.x, t.y), t.up));
+        let (to, up) = motion::advance(&self.map, ((me.x, me.y), me.up), d, others);
+        let t = &mut self.tanks[i];
+        (t.x, t.y, t.up) = (to.0, to.1, up);
     }
 
     fn damage(&mut self, i: usize, from: Option<u32>, amount: u8) {
@@ -818,7 +836,7 @@ impl Game {
             (b.x, b.y) = (b.x + dx, b.y + dy);
             let (tx, ty) = (b.x.div_euclid(TILE), b.y.div_euclid(TILE));
             let tile = self.map.tile(tx, ty);
-            if !b.flight.enter(&self.map, (tx, ty)) {
+            if !b.flight.enter(&self.map, (b.x, b.y)) {
                 b.gone = true;
                 self.add_fx(FxKind::Hit, b.x - dx, b.y - dy);
                 continue;
@@ -842,11 +860,13 @@ impl Game {
                 }
                 continue;
             }
-            let hit =
-                self.tanks.iter().position(|t| t.alive && t.enemy_of(b.owner, b.team) && t.covers(b.x, b.y));
+            let hit = self.tanks.iter().position(|t| {
+                t.alive && t.enemy_of(b.owner, b.team) && t.covers(b.x, b.y) && b.flight.hits(&self.map, t.up)
+            });
             if let Some(i) = hit {
                 b.gone = true;
                 self.add_fx(FxKind::Hit, b.x, b.y);
+                self.tanks[i].struck = Some(b.dir.back());
                 self.damage(i, Some(b.owner), b.damage);
             }
         }
@@ -855,6 +875,7 @@ impl Game {
             for j in i + 1..bullets.len() {
                 let (a, b) = (&bullets[i], &bullets[j]);
                 let hostile = a.owner != b.owner && (a.team == Team::Solo || a.team != b.team);
+                let hostile = hostile && a.flight.up() == b.flight.up();
                 if hostile && !a.gone && !b.gone && (a.x - b.x).abs() + (a.y - b.y).abs() <= 1 {
                     let (x, y) = (a.x, a.y);
                     bullets[i].gone = true;
@@ -926,13 +947,17 @@ impl Game {
             let f = &mut self.flags[i];
             if let Some(id) = f.carrier {
                 if let Some(t) = self.tanks.iter().find(|t| t.id == id) {
-                    f.pos = t.center();
+                    (f.pos, f.up) = (t.center(), t.up);
                 }
                 continue;
             }
             let near = |t: &&Tank| {
                 let (cx, cy) = t.center();
-                t.alive && !t.abandoned() && (cx - f.pos.0).abs() <= 3 && (cy - f.pos.1).abs() <= 3
+                t.alive
+                    && !t.abandoned()
+                    && self.map.same_floor(((t.x, t.y), t.up), (f.pos, f.up))
+                    && (cx - f.pos.0).abs() <= 3
+                    && (cy - f.pos.1).abs() <= 3
             };
             if f.at_home() {
                 if let Some(t) = self.tanks.iter().filter(near).find(|t| t.team != f.team) {
@@ -1010,33 +1035,47 @@ impl Game {
 
     // ------------------------------------------------------------ видимость
 
-    /// Обзор — круг, радиус зависит от класса.
-    fn in_view(viewer: &Tank, cam: (i32, i32), x: i32, y: i32) -> bool {
-        let (dx, dy, r) = (x - cam.0, y - cam.1, viewer.class.stats().view);
+    /// Взгляд танка: клин вперёд и круг рядом, дальность зависит от класса.
+    fn eye(&self, t: &Tank) -> Eye {
+        let at = t.center();
+        Eye { at, up: t.up, dir: t.dir, range: Eye::range(&self.map, at, t.class.stats().view) }
+    }
+
+    /// Предметы видны во все стороны, даже за углом: они ничего не выдают, а
+    /// мелькание при каждом повороте только мешало бы.
+    fn in_reach(eye: &Eye, x: i32, y: i32) -> bool {
+        let (dx, dy, r) = (x - eye.at.0, y - eye.at.1, eye.range);
         dx * dx + dy * dy <= r * r
     }
 
     /// Видит ли наблюдатель танк. Ботов ограничивает то же правило.
-    fn sees(&self, viewer: &Tank, cam: (i32, i32), t: &Tank) -> bool {
+    fn sees(&self, viewer: &Tank, t: &Tank) -> bool {
+        self.sees_with(viewer, &self.eye(viewer), t)
+    }
+
+    /// `eye` — чьими глазами смотрим: выбывший видит то же, что и тот, за кем
+    /// он наблюдает.
+    fn sees_with(&self, viewer: &Tank, eye: &Eye, t: &Tank) -> bool {
         if t.id == viewer.id || !t.enemy_of(viewer.id, viewer.team) {
             return true;
         }
         if viewer.alive && viewer.has(PickupKind::Radar) {
             return true;
         }
-        let (x, y) = t.center();
-        if !Self::in_view(viewer, cam, x, y) {
-            return false;
+        let ((x, y), cam) = (t.center(), eye.at);
+        if (x, y) == cam {
+            return true; // за ним и наблюдаем
         }
         let cover = t.has(PickupKind::Ghost) || self.map.tile_at_px(x, y) == Tile::Bush;
         let hidden = t.reveal == 0 && cover;
-        !hidden || (x - cam.0).abs().max((y - cam.1).abs()) <= BUSH_SPOT
+        (!hidden || (x - cam.0).abs().max((y - cam.1).abs()) <= BUSH_SPOT)
+            && eye.sees_tank(&self.map, (x, y), t.up)
     }
 
     /// Кадр для конкретного игрока: только то, что ему положено видеть.
     pub fn snapshot(&self, id: u32) -> Option<Snapshot> {
         let me = self.get(id)?;
-        let mut cam = me.center();
+        let mut eye = self.eye(me);
         if !me.alive && self.mode == Mode::Royale {
             // Выбывший смотрит за убийцей или за любым живым.
             let target = me
@@ -1044,10 +1083,12 @@ impl Game {
                 .and_then(|w| self.get(w))
                 .filter(|t| t.alive)
                 .or_else(|| self.tanks.iter().find(|t| t.alive));
-            cam = target.map_or(cam, Tank::center);
+            eye = target.map_or(eye, |t| self.eye(t));
         }
         let secs = |t: u32| t.div_ceil(SEC) as u8;
-        let near = |x: i32, y: i32| Self::in_view(me, cam, x, y);
+        let cam = eye.at;
+        let near = |x: i32, y: i32| Self::in_reach(&eye, x, y);
+        let lit = |x: i32, y: i32| eye.sees_any(&self.map, (x, y));
         Some(Snapshot {
             tick: self.tick,
             phase: self.phase.clone(),
@@ -1073,16 +1114,20 @@ impl Game {
                 site: me.kit.progress().map(|((x, y), done)| ((x as u16, y as u16), done)),
                 cam_x: cam.0 as i16,
                 cam_y: cam.1 as i16,
+                cam_dir: eye.dir,
+                cam_up: eye.up,
+                view: eye.range as i16,
             },
             tanks: self
                 .tanks
                 .iter()
-                .filter(|t| t.alive && self.sees(me, cam, t))
+                .filter(|t| t.alive && self.sees_with(me, &eye, t))
                 .map(|t| TankView {
                     id: t.id,
                     x: t.x as i16,
                     y: t.y as i16,
                     dir: t.dir,
+                    up: t.up,
                     team: t.team,
                     class: t.class,
                     ghost: t.has(PickupKind::Ghost) && t.reveal == 0,
@@ -1094,7 +1139,7 @@ impl Game {
             bullets: self
                 .bullets
                 .iter()
-                .filter(|b| near(b.x, b.y))
+                .filter(|b| lit(b.x, b.y))
                 .map(|b| BulletView {
                     x: b.x as i16,
                     y: b.y as i16,
@@ -1122,7 +1167,7 @@ impl Game {
                 .collect(),
             points: self.points.iter().map(ControlPoint::view).collect(),
             zone: self.zone(),
-            fx: self.fx.iter().filter(|f| near(f.x as i32, f.y as i32)).copied().collect(),
+            fx: self.fx.iter().filter(|f| lit(f.x as i32, f.y as i32)).copied().collect(),
         })
     }
 

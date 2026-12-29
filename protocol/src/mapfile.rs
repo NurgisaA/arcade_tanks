@@ -153,6 +153,8 @@ impl MapData {
                     'x' => Tile::PortalA,
                     'y' => Tile::PortalB,
                     'z' => Tile::PortalC,
+                    '%' => Tile::Bridge,
+                    '&' => Tile::Tunnel,
                     c @ ('r' | 'b' | 's') => {
                         let zone = "rbs".find(c).unwrap();
                         spawns[zone].push((x as u16, y as u16));
@@ -383,29 +385,40 @@ impl MapData {
     fn distances(&self, reach: &[bool], from: (i32, i32)) -> Vec<Option<i32>> {
         let w = self.w as i32;
         let cell = |i: usize| (i as i32 % w, i as i32 / w);
-        let mut dist = vec![None; reach.len()];
+        let mut dist = vec![[None; 2]; reach.len()];
         let start = (0..reach.len()).filter(|i| reach[*i]).min_by_key(|i| gap2(cell(*i), from));
-        let mut queue = std::collections::VecDeque::from_iter(start);
-        queue.iter().for_each(|i| dist[*i] = Some(0));
-        while let Some(i) = queue.pop_front() {
-            for j in self.links(i) {
-                if reach[j] && dist[j].is_none() {
-                    dist[j] = dist[i].map(|d| d + 1);
-                    queue.push_back(j);
+        let mut queue = std::collections::VecDeque::new();
+        for up in start.into_iter().flat_map(|i| self.levels(i)) {
+            dist[start.unwrap()][up as usize] = Some(0);
+            queue.push_back((start.unwrap(), up));
+        }
+        while let Some((i, up)) = queue.pop_front() {
+            for (j, to) in self.links(i, up) {
+                if reach[j] && dist[j][to as usize].is_none() {
+                    dist[j][to as usize] = dist[i][up as usize].map(|d: i32| d + 1);
+                    queue.push_back((j, to));
                 }
             }
         }
-        dist
+        dist.into_iter().map(|d| d.into_iter().flatten().min()).collect()
     }
 
-    /// Соседние клетки, куда не мешает проехать обрыв, и второй конец портала.
-    fn links(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+    /// Куда можно попасть с уровня `up` клетки `i`: номер клетки и уровень.
+    fn links(&self, i: usize, up: bool) -> impl Iterator<Item = (usize, bool)> + '_ {
         let w = self.w as i32;
         let (x, y) = (i as i32 % w, i as i32 / w);
         let near = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)].into_iter().filter(move |&(nx, ny)| {
-            (0..w).contains(&nx) && (0..self.h as i32).contains(&ny) && self.level((x, y), (nx, ny))
+            (0..w).contains(&nx) && (0..self.h as i32).contains(&ny) && self.joined((x, y), (nx, ny), up)
         });
-        near.map(move |(nx, ny)| (ny * w + nx) as usize).chain(self.portal_exit(i))
+        let ramp = (self.tiles[i] == Tile::Ramp).then_some((i, !up));
+        let portal = self.portal_exit(i).map(|j| (j, self.high.get(j) == Some(&true)));
+        near.map(move |(nx, ny)| ((ny * w + nx) as usize, up)).chain(ramp).chain(portal)
+    }
+
+    /// Уровни клетки, снизу вверх.
+    fn levels(&self, i: usize) -> impl Iterator<Item = bool> + '_ {
+        let c = (i as i32 % self.w as i32, i as i32 / self.w as i32);
+        [false, true].into_iter().filter(move |up| self.supports(c, *up))
     }
 
     pub fn portal_exit(&self, i: usize) -> Option<usize> {
@@ -417,30 +430,31 @@ impl MapData {
     /// Появляются танки и предметы только в ней. Размеры должны быть верны.
     pub fn reachable(&self) -> Vec<bool> {
         let n = self.tiles.len();
-        let open = |i: usize| self.tiles[i].open();
-        let mut area = vec![0usize; n];
+        let mut area = vec![[0usize; 2]; n];
         let (mut best, mut best_size) = (0, 0);
         for start in 0..n {
-            if area[start] != 0 || !open(start) {
-                continue;
-            }
-            let id = start + 1;
-            let (mut stack, mut size) = (vec![start], 0);
-            area[start] = id;
-            while let Some(i) = stack.pop() {
-                size += 1;
-                for j in self.links(i) {
-                    if area[j] == 0 && open(j) {
-                        area[j] = id;
-                        stack.push(j);
+            for level in self.levels(start) {
+                if area[start][level as usize] != 0 || !self.tiles[start].open() {
+                    continue;
+                }
+                let id = 2 * start + level as usize + 1;
+                let (mut stack, mut size) = (vec![(start, level)], 0);
+                area[start][level as usize] = id;
+                while let Some((i, up)) = stack.pop() {
+                    size += 1;
+                    for (j, to) in self.links(i, up) {
+                        if area[j][to as usize] == 0 && self.tiles[j].open() {
+                            area[j][to as usize] = id;
+                            stack.push((j, to));
+                        }
                     }
                 }
-            }
-            if size > best_size {
-                (best, best_size) = (id, size);
+                if size > best_size {
+                    (best, best_size) = (id, size);
+                }
             }
         }
-        area.into_iter().map(|a| best != 0 && a == best).collect()
+        area.into_iter().map(|a| best != 0 && a.contains(&best)).collect()
     }
 }
 

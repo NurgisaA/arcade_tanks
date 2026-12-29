@@ -44,7 +44,7 @@ impl Game {
             (along > 0 && aside <= along).then_some(along + aside)
         };
         let foes = self.tanks.iter().filter(|t| t.alive && t.enemy_of(me.id, me.team));
-        let seen = foes.filter(|t| self.sees(me, c, t)).map(Tank::center);
+        let seen = foes.filter(|t| self.sees(me, t)).map(Tank::center);
         if let Some((_, p)) = seen.filter_map(|p| ahead(p).map(|d| (d, p))).min() {
             return p;
         }
