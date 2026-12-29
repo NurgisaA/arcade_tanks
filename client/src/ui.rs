@@ -499,8 +499,8 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
             _ => format!("×{} ", p.speed),
         } + &format!("{} из {}", clock(p.time().min(p.length())), clock(p.length()));
         let play = if p.paused { "дальше" } else { "пауза" };
-        let keys = [("Пробел", play), ("1 2 4", "скорость"), ("R", "сначала"), ("Z", "зум")];
-        let rest = [("M", "карта"), ("Esc", "выйти"), ("Запись", state.as_str())];
+        let keys = [("Запись", state.as_str()), ("Пробел", play), ("Tab ←→", "другой танк")];
+        let rest = [("Esc", "выйти"), ("1 2 4", "скорость"), ("R", "сначала"), ("Z", "зум"), ("M", "карта")];
         hints(f, foot, &[&keys[..], &rest].concat());
     } else {
         hints(f, foot, &keys);

@@ -703,15 +703,16 @@ pub enum ServerMsg {
 
 // ---------------------------------------------------------------- кадры
 
-/// Запись боя глазами одного танка: такт и что сервер прислал бы игроку.
+/// Запись боя: всё, что сервер прислал бы каждому участнику.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Demo {
     pub version: u16,
     pub title: String,
     pub mode: Mode,
-    /// Чьими глазами снято.
-    pub me: u32,
-    pub frames: Vec<(u32, ServerMsg)>,
+    /// Участники; первый — главный герой.
+    pub players: Vec<(u32, String)>,
+    /// Такт, кому (0 — всем) и сообщение.
+    pub frames: Vec<(u32, u32, ServerMsg)>,
 }
 
 impl Demo {

@@ -135,10 +135,13 @@ impl Arena {
         self.demo = None;
         if self.record {
             let me = self.ids[0];
-            let foes: Vec<String> =
-                self.game.tanks.iter().filter(|t| t.id != me).map(|t| t.name.clone()).collect();
+            let tanks = self.game.tanks.iter();
+            let mut players: Vec<(u32, String)> = tanks.map(|t| (t.id, t.name.clone())).collect();
+            players.sort_by_key(|p| p.0 != me);
+            let foes: Vec<String> = players[1..].iter().map(|p| p.1.clone()).collect();
             let title = format!("{} — {}", self.game.name(me), foes.join(", "));
-            self.demo = Some(Demo { version: VERSION, title, mode: self.setup.mode, me, frames: vec![] });
+            self.demo =
+                Some(Demo { version: VERSION, title, mode: self.setup.mode, players, frames: vec![] });
             self.film(0);
         }
     }
@@ -150,7 +153,7 @@ impl Arena {
             g.changed_tiles.clear();
             return;
         };
-        let mut add = |m: ServerMsg| demo.frames.push((tick, m));
+        let mut add = |m: ServerMsg| demo.frames.push((tick, 0, m));
         if std::mem::take(&mut g.map_replaced) {
             add(ServerMsg::Map(g.map.data()));
         } else if !g.changed_tiles.is_empty() {
@@ -165,8 +168,10 @@ impl Arena {
                 add(ServerMsg::Feed(f));
             }
         }
-        if let Some(snap) = g.snapshot(self.ids[0]) {
-            add(ServerMsg::Snapshot { ack: (0, 0), snap });
+        for (id, _) in &demo.players {
+            if let Some(snap) = g.snapshot(*id) {
+                demo.frames.push((tick, *id, ServerMsg::Snapshot { ack: (0, 0), snap }));
+            }
         }
     }
 

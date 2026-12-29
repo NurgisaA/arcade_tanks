@@ -9,6 +9,8 @@ pub struct Player {
     /// Сколько секунд записи уже показано.
     at: f64,
     next: usize,
+    /// Чьими глазами смотрим: номер в списке участников.
+    who: usize,
     last: Instant,
     pub speed: u8,
     pub paused: bool,
@@ -20,16 +22,16 @@ impl Player {
     }
 
     pub fn new(demo: Demo) -> Self {
-        Self { demo, at: 0.0, next: 0, last: Instant::now(), speed: 1, paused: false }
+        Self { demo, at: 0.0, next: 0, who: 0, last: Instant::now(), speed: 1, paused: false }
     }
 
     pub fn me(&self) -> u32 {
-        self.demo.me
+        self.demo.players.get(self.who).map_or(0, |p| p.0)
     }
 
-    /// Имя того, чьими глазами снято: с него начинается заголовок.
+    /// Имя того, чьими глазами смотрим.
     pub fn name(&self) -> String {
-        self.demo.title.split(" — ").next().unwrap_or_default().into()
+        self.demo.players.get(self.who).map_or(String::new(), |p| p.1.clone())
     }
 
     pub fn joined(&self) -> ServerMsg {
@@ -53,6 +55,15 @@ impl Player {
         self.second(self.demo.frames.len().max(1) - 1)
     }
 
+    /// Другой участник: на `by` мест дальше по списку. Возвращает последний
+    /// кадр его глазами — без него на паузе ничего бы не изменилось.
+    pub fn switch(&mut self, by: isize) -> Option<ServerMsg> {
+        self.who = (self.who as isize + by).rem_euclid(self.demo.players.len().max(1) as isize) as usize;
+        let me = self.me();
+        let past = &self.demo.frames[..self.next.min(self.demo.frames.len())];
+        past.iter().rev().find(|f| f.1 == me).map(|f| f.2.clone())
+    }
+
     /// Двигает время записи.
     pub fn advance(&mut self, now: Instant) {
         let dt = now.duration_since(self.last).as_secs_f64().min(0.1);
@@ -64,11 +75,14 @@ impl Player {
 
     /// Следующее сообщение, если его время пришло.
     pub fn poll(&mut self) -> Option<ServerMsg> {
-        if self.second(self.next) > self.at {
-            return None;
+        while self.second(self.next) <= self.at {
+            self.next += 1;
+            let (_, to, msg) = &self.demo.frames[self.next - 1];
+            if *to == 0 || *to == self.me() {
+                return Some(msg.clone());
+            }
         }
-        self.next += 1;
-        self.demo.frames.get(self.next - 1).map(|f| f.1.clone())
+        None
     }
 
     pub fn ended(&self) -> bool {
@@ -84,8 +98,19 @@ mod tests {
 
     #[test]
     fn messages_come_at_their_time() {
-        let frames = vec![(30, ServerMsg::Pong(1)), (31, ServerMsg::Pong(2)), (60, ServerMsg::Pong(3))];
-        let demo = Demo { version: VERSION, title: "x".into(), mode: Mode::Ffa, me: 1, frames };
+        let frames = vec![
+            (30, 0, ServerMsg::Pong(1)),
+            (31, 7, ServerMsg::Pong(2)),
+            (31, 8, ServerMsg::Pong(20)),
+            (60, 0, ServerMsg::Pong(3)),
+        ];
+        let demo = Demo {
+            version: VERSION,
+            title: "x".into(),
+            mode: Mode::Ffa,
+            players: vec![(7, "А".into()), (8, "Б".into())],
+            frames,
+        };
         assert_eq!(Demo::from_bytes(&demo.to_bytes().unwrap()).unwrap(), demo);
         let mut old = demo.clone();
         old.version = VERSION - 1;
@@ -96,6 +121,8 @@ mod tests {
         step(&mut p);
         assert_eq!((p.poll(), p.poll()), (Some(ServerMsg::Pong(2)), None));
         p.paused = true;
+        assert_eq!((p.switch(1), p.me(), p.name()), (Some(ServerMsg::Pong(20)), 8, "Б".into()));
+        assert_eq!((p.switch(1), p.me()), (Some(ServerMsg::Pong(2)), 7), "по кругу");
         (0..20).for_each(|_| step(&mut p));
         assert_eq!(p.poll(), None, "пауза");
         (p.paused, p.speed) = (false, 4);

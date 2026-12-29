@@ -299,11 +299,26 @@ impl App {
         self.demo = Some(p);
     }
 
+    fn demo_switch(&mut self, by: isize) {
+        let Some(p) = &mut self.demo else { return };
+        let frame = p.switch(by);
+        (self.me, self.name) = (p.me(), p.name());
+        if let Screen::Game(m) = &mut self.screen {
+            m.smooth = Smooth::new(0, p.time());
+            m.fx.clear();
+        }
+        if let Some(frame) = frame {
+            self.on_msg(frame);
+        }
+    }
+
     fn demo_key(&mut self, code: KeyCode) {
         let Some(p) = &mut self.demo else { return };
         match code {
             KeyCode::Esc => self.quit = true,
             KeyCode::Char(' ') => p.paused = !p.paused,
+            KeyCode::Tab | KeyCode::Right | KeyCode::Down => self.demo_switch(1),
+            KeyCode::BackTab | KeyCode::Left | KeyCode::Up => self.demo_switch(-1),
             KeyCode::Char(c @ ('1' | '2' | '4')) => p.speed = c as u8 - b'0',
             KeyCode::Char(c) if latin(c) == 'r' => {
                 if let Some(mut p) = self.demo.take() {
