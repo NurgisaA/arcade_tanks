@@ -4,6 +4,7 @@ use crate::controls::{latin, Controls};
 use crate::net::{split_code, Conn, Expect, Finder, NetEvent, OpenError};
 use crate::profile::Profile;
 use crate::smooth::{Pos, Smooth};
+use crate::tips::Tips;
 use protocol::*;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::{HashMap, VecDeque};
@@ -124,6 +125,9 @@ pub struct App {
     pub lobby: Lobby,
     pub chat: Chat,
     pub controls: Controls,
+    pub tips: Tips,
+    /// Открытая страница помощи.
+    pub help: Option<usize>,
     pub notice: Option<(Instant, String)>,
     /// Номер новой версии, если она вышла.
     pub update: Option<String>,
@@ -156,6 +160,8 @@ impl App {
             lobby: Lobby::default(),
             chat: Chat::default(),
             controls: Controls::new(releases),
+            tips: Tips::default(),
+            help: None,
             notice: None,
             update: None,
             updates: None,
@@ -339,6 +345,7 @@ impl App {
         }
         if let Screen::Game(m) = &mut self.screen {
             m.compose();
+            self.tips.update(now, m, self.me, &mut self.profile);
         }
     }
 
@@ -488,6 +495,12 @@ impl App {
             self.quit = true;
             return;
         }
+        if let Some(page) = self.help {
+            if k.kind != KeyEventKind::Release {
+                self.help_key(page, k.code);
+            }
+            return;
+        }
         if self.rejoin.is_some() {
             if k.code == KeyCode::Esc && k.kind == KeyEventKind::Press {
                 self.disconnect();
@@ -495,6 +508,17 @@ impl App {
             return;
         }
         let typing = self.chat.open.is_some();
+        if !typing && !ctrl && matches!(self.screen, Screen::Game(_)) {
+            self.tips.key(k.code, &mut self.profile);
+        }
+        // В имени комнаты «?» — обычный знак.
+        let naming = matches!(self.screen, Screen::Lobby) && self.lobby.create.is_some();
+        let asks = k.code == KeyCode::F(1) || k.code == KeyCode::Char('?') && !naming;
+        if asks && !typing && self.untrusted.is_none() && k.kind == KeyEventKind::Press {
+            self.controls.stop();
+            self.help = Some(0);
+            return;
+        }
         if matches!(self.screen, Screen::Game(_)) && !typing && !ctrl && self.controls.key(k) {
             return;
         }
@@ -515,6 +539,23 @@ impl App {
             Screen::Lobby => self.lobby_key(k.code),
             Screen::Game(_) => self.game_key(k.code),
         }
+    }
+
+    fn help_key(&mut self, page: usize, code: KeyCode) {
+        use crate::help::PAGES;
+        self.help = match code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::F(1) | KeyCode::Char('?') => None,
+            KeyCode::Right | KeyCode::Tab => Some((page + 1) % PAGES),
+            KeyCode::Left | KeyCode::BackTab => Some((page + PAGES - 1) % PAGES),
+            KeyCode::Char(c) if latin(c) == 't' => {
+                self.profile.tips_off = !self.profile.tips_off;
+                if !self.profile.tips_off {
+                    self.profile.tips_seen.clear(); // показать все заново
+                }
+                Some(page)
+            }
+            _ => Some(page),
+        };
     }
 
     /// Следующий класс танка; в бою подействует после возрождения.
@@ -556,7 +597,8 @@ impl App {
             }
             return;
         }
-        let servers: Vec<String> = self.finder.list().iter().map(|(a, _)| a.to_string()).collect();
+        let servers: Vec<(String, u16)> =
+            self.finder.list().iter().map(|(a, ad)| (a.to_string(), ad.version)).collect();
         let count = 2 + servers.len();
         self.field = self.field.min(count - 1);
         match code {
@@ -574,7 +616,13 @@ impl App {
                         return self.say("Введите адрес сервера или выберите найденный");
                     }
                     0 | 1 => self.profile.address.trim().to_string(),
-                    i => servers[i - 2].clone(),
+                    i => match &servers[i - 2] {
+                        (_, v) if *v > VERSION => return self.say("Сервер новее: обновите свою игру"),
+                        (_, v) if *v < VERSION => {
+                            return self.say("У сервера старая версия: его хозяину нужно обновить игру");
+                        }
+                        (address, _) => address.clone(),
+                    },
                 };
                 self.me = 0;
                 self.connecting = Some(address);

@@ -75,7 +75,12 @@ async fn main() {
         let server = Server::bind(cfg).await?;
         println!("Сервер запущен на {}. Остановка — Ctrl+C.", server.local_addr()?);
         println!("Код сервера: {}", server.code());
-        println!("Игрокам: tanks ВАШ_АДРЕС:{}#{}", server.local_addr()?.port(), server.code());
+        let addr = server.local_addr()?;
+        let ip = match protocol::local_ip() {
+            Some(ip) if addr.ip().is_unspecified() => ip.into(),
+            _ => addr.ip(),
+        };
+        println!("Игрокам в вашей сети: tanks {}#{}", SocketAddr::new(ip, addr.port()), server.code());
         if updates {
             std::thread::spawn(|| {
                 if let Ok(v) = update::check().recv() {

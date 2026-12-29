@@ -1,11 +1,13 @@
 mod app;
 mod controls;
+mod help;
 mod net;
 mod points;
 mod preview;
 mod profile;
 mod smooth;
 mod solo;
+mod tips;
 mod ui;
 mod world;
 

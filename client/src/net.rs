@@ -4,7 +4,7 @@ use protocol::crypto::{connect, key_code, to_hex, Sealer};
 use protocol::*;
 use std::collections::BTreeMap;
 use std::io::{self, BufReader};
-use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
@@ -144,39 +144,75 @@ impl Drop for Conn {
 pub struct Finder {
     socket: Option<UdpSocket>,
     next_probe: Instant,
+    since: Instant,
+    own: Option<Ipv4Addr>,
     found: BTreeMap<SocketAddr, (ServerAd, Instant)>,
 }
+
+/// Больше серверов на экран входа не поместится.
+const MAX_FOUND: usize = 8;
 
 impl Finder {
     pub fn new() -> Self {
         let socket = UdpSocket::bind("0.0.0.0:0")
             .ok()
             .filter(|s| s.set_broadcast(true).is_ok() && s.set_nonblocking(true).is_ok());
-        Self { socket, next_probe: Instant::now(), found: BTreeMap::new() }
+        let now = Instant::now();
+        Self { socket, next_probe: now, since: now, own: None, found: BTreeMap::new() }
     }
 
     pub fn poll(&mut self) {
         let Some(s) = &self.socket else { return };
         let now = Instant::now();
         if now >= self.next_probe {
-            self.next_probe = now + Duration::from_secs(2);
-            for ip in [[255, 255, 255, 255], [127, 0, 0, 1]] {
-                let _ = s.send_to(&probe_packet(), SocketAddr::from((ip, DEFAULT_PORT)));
+            self.next_probe = now + Duration::from_secs(1);
+            self.own = local_ip();
+            // Общий адрес система может отправить не в ту сеть (VPN, виртуальные
+            // карты), поэтому спрашиваем и адрес своей подсети.
+            let subnet = self.own.map(|ip| {
+                let [a, b, c, _] = ip.octets();
+                Ipv4Addr::new(a, b, c, 255)
+            });
+            for ip in [Some(Ipv4Addr::BROADCAST), subnet, Some(Ipv4Addr::LOCALHOST)].into_iter().flatten() {
+                for port in SEARCH_PORTS {
+                    let _ = s.send_to(&probe_packet(), (ip, port));
+                }
             }
-            self.found.retain(|_, (_, seen)| seen.elapsed() < Duration::from_secs(7));
+            self.found.retain(|_, (_, seen)| seen.elapsed() < Duration::from_secs(4));
         }
         let mut buf = [0u8; 256];
         for _ in 0..32 {
-            let Ok((n, mut from)) = s.recv_from(&mut buf) else { break };
-            if let Some(ad) = ServerAd::from_bytes(&buf[..n]) {
-                from.set_port(ad.port);
-                self.found.insert(from, (ad, now));
+            match s.recv_from(&mut buf) {
+                Ok((n, mut from)) => {
+                    let Some(ad) = ServerAd::from_bytes(&buf[..n]) else { continue };
+                    from.set_port(ad.port);
+                    if self.found.contains_key(&from) || self.found.len() < MAX_FOUND {
+                        self.found.insert(from, (ad, now));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                // Windows так сообщает, что на одном из адресов никого нет.
+                Err(_) => continue,
             }
         }
     }
 
+    /// Ищем уже долго, и никто не ответил.
+    pub fn quiet(&self) -> bool {
+        self.found.is_empty() && self.since.elapsed() > Duration::from_secs(4)
+    }
+
+    pub fn is_own(&self, addr: &SocketAddr) -> bool {
+        addr.ip().is_loopback() || self.own.is_some_and(|ip| addr.ip() == ip)
+    }
+
+    /// Сервер на этом же компьютере отвечает с двух адресов — показываем один.
     pub fn list(&self) -> Vec<(SocketAddr, &ServerAd)> {
-        self.found.iter().map(|(a, (ad, _))| (*a, ad)).collect()
+        let twin = |a: &SocketAddr| {
+            let own = self.own.map(|ip| SocketAddr::from((ip, a.port())));
+            a.ip().is_loopback() && own.is_some_and(|o| self.found.contains_key(&o))
+        };
+        self.found.iter().filter(|(a, _)| !twin(a)).map(|(a, (ad, _))| (*a, ad)).collect()
     }
 }
 
@@ -204,5 +240,18 @@ mod tests {
         assert_eq!(normalize("1.2.3.4:5"), "1.2.3.4:5");
         assert_eq!(normalize("::1"), "[::1]:7878");
         assert_eq!(normalize("[::1]:9"), "[::1]:9");
+    }
+
+    #[test]
+    fn own_server_is_listed_once() {
+        let mut f = Finder::new();
+        f.own = Some([192, 168, 1, 5].into());
+        for a in ["127.0.0.1:7878", "192.168.1.5:7878", "127.0.0.1:9000", "192.168.1.9:7878"] {
+            f.found.insert(a.parse().unwrap(), (ServerAd::new("s", 1, 0), Instant::now()));
+        }
+        let list: Vec<String> = f.list().iter().map(|(a, _)| a.to_string()).collect();
+        assert_eq!(list, ["127.0.0.1:9000", "192.168.1.5:7878", "192.168.1.9:7878"]);
+        assert!(f.is_own(&"192.168.1.5:7878".parse().unwrap()));
+        assert!(!f.is_own(&"192.168.1.9:7878".parse().unwrap()));
     }
 }

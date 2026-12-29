@@ -732,6 +732,21 @@ pub struct ServerAd {
     pub players: u16,
 }
 
+/// Порты поиска. Они не зависят от игрового: тот приходит в ответе. Обычно
+/// хватает первого, остальные — для нескольких серверов на одном компьютере.
+pub const SEARCH_PORTS: std::ops::Range<u16> = DEFAULT_PORT..DEFAULT_PORT + 4;
+
+/// Адрес этого компьютера в локальной сети. Ничего не отправляет: система лишь
+/// выбирает, через какую карту пошёл бы пакет.
+pub fn local_ip() -> Option<std::net::Ipv4Addr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("10.255.255.255:1").ok()?;
+    match s.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
 pub fn probe_packet() -> [u8; PROBE_LEN] {
     let mut p = [0u8; PROBE_LEN];
     p[..8].copy_from_slice(PROBE_MAGIC);

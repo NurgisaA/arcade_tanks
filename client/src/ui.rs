@@ -2,7 +2,7 @@
 
 use crate::app::{App, Chat, Match, Screen};
 use crate::world::{self, color, pickup_color, player_color, Rgb, BLUE, RED};
-use crate::{points, preview};
+use crate::{help, points, preview};
 use protocol::*;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -13,11 +13,11 @@ use ratatui::Frame;
 
 const BG: Rgb = [16, 16, 24];
 const PANEL: Rgb = [22, 23, 34];
-const TEXT: Rgb = [214, 218, 232];
-const DIM: Rgb = [120, 126, 150];
-const ACCENT: Rgb = [255, 190, 70];
-const GREEN: Rgb = [100, 225, 130];
-const CYAN: Rgb = [90, 220, 250];
+pub const TEXT: Rgb = [214, 218, 232];
+pub const DIM: Rgb = [120, 126, 150];
+pub const ACCENT: Rgb = [255, 190, 70];
+pub const GREEN: Rgb = [100, 225, 130];
+pub const CYAN: Rgb = [90, 220, 250];
 const PINK: Rgb = [250, 120, 190];
 
 pub fn draw(f: &mut Frame, app: &App) {
@@ -33,6 +33,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Lobby => lobby(f, app),
         Screen::Game(m) => game(f, app, m),
     }
+    if let Some(page) = app.help {
+        let mode = if let Screen::Game(m) = &app.screen { Some(m.mode) } else { None };
+        help::draw(f, page, mode, app.controls.releases, !app.profile.tips_off);
+    }
     if let Some((_, text)) = &app.notice {
         let len = text.chars().count() as u16;
         let w = (len + 4).min(area.width - 4);
@@ -45,7 +49,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 }
 
-fn panel(title: &str, col: Rgb) -> Block<'_> {
+pub fn panel(title: &str, col: Rgb) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(color(col)))
@@ -53,11 +57,11 @@ fn panel(title: &str, col: Rgb) -> Block<'_> {
         .style(Style::new().bg(color(PANEL)).fg(color(TEXT)))
 }
 
-fn paint(s: impl Into<String>, c: Rgb) -> Span<'static> {
+pub fn paint(s: impl Into<String>, c: Rgb) -> Span<'static> {
     Span::from(s.into()).fg(color(c))
 }
 
-fn centered(area: Rect, w: u16, h: u16) -> Rect {
+pub fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let (w, h) = (w.min(area.width), h.min(area.height));
     Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h }
 }
@@ -140,7 +144,7 @@ fn connect(f: &mut Frame, app: &App) {
         f.render_widget(Paragraph::new(lines), area);
     }
     let servers = app.finder.list();
-    let area = centered(body, 58, 8 + servers.len().max(1) as u16);
+    let area = centered(body, 58, 8 + servers.len().max(1 + 2 * app.finder.quiet() as usize) as u16);
     let mut lines = vec![
         Line::default(),
         field("Имя", &app.profile.name, app.field == 0),
@@ -150,17 +154,25 @@ fn connect(f: &mut Frame, app: &App) {
     ];
     if servers.is_empty() {
         lines.push(Line::from(paint("  поиск…", DIM)));
+        if app.finder.quiet() {
+            lines.push(Line::from(paint("  Никто не отвечает. Сервер запущен? Открыт ли на нём", DIM)));
+            lines.push(Line::from(paint("  порт UDP 7878? Можно ввести и адрес сервера выше.", DIM)));
+        }
     }
     let selected = app.field.min(1 + servers.len());
     for (i, (addr, ad)) in servers.iter().enumerate() {
         let active = selected == i + 2;
         let place =
-            if addr.ip().is_loopback() { "этот компьютер".into() } else { addr.to_string() };
+            if app.finder.is_own(addr) { "этот компьютер".into() } else { addr.to_string() };
         lines.push(Line::from(vec![
             paint(if active { "▶ " } else { "  " }, ACCENT),
             paint(ad.name.clone(), if active { [255; 3] } else { GREEN }).bold(),
             paint(format!("  {place}  "), DIM),
-            paint(format!("онлайн: {}", ad.players), CYAN),
+            if ad.version == VERSION {
+                paint(format!("онлайн: {}", ad.players), CYAN)
+            } else {
+                paint("другая версия", RED)
+            },
         ]));
     }
     if app.connecting.is_some() || app.conn.is_some() {
@@ -181,7 +193,7 @@ fn connect(f: &mut Frame, app: &App) {
         f.render_widget(Paragraph::new(lines).block(panel("Ключ сервера изменился", RED)), area);
         return hints(f, foot, &[("Y", "доверять новому"), ("Esc", "отмена")]);
     }
-    hints(f, foot, &[("↑↓", "выбор"), ("Enter", "играть"), ("Esc", "выход")]);
+    hints(f, foot, &[("↑↓", "выбор"), ("Enter", "играть"), ("?", "помощь"), ("Esc", "выход")]);
 }
 
 // ---------------------------------------------------------------- лобби
@@ -285,6 +297,7 @@ fn lobby(f: &mut Frame, app: &App) {
             ("Enter", "войти"),
             ("Q", "танк"),
             ("N", "создать"),
+            ("?", "помощь"),
             ("T", "чат"),
             ("Esc", "отключиться"),
         ],
@@ -476,7 +489,7 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
     keys.extend(narrow.then_some(exit));
     keys.extend([("Q", "класс"), ("Z", "зум"), ("M", "карта")]);
     keys.extend((!narrow).then_some(exit));
-    keys.push(("1-6", "реакции"));
+    keys.extend([("?", "помощь"), ("1-6", "реакции")]);
     hints(f, foot, &keys);
 
     let Some(s) = &m.snap else {
@@ -486,6 +499,24 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
     top_bar(f, top, app, m, s);
     sidebar(f, right, app, m, s);
     overlay(f, field, app, m, s);
+    if let (Some(text), None) = (app.tips.text(), app.rejoin_left()) {
+        tip(f, field, text);
+    }
+}
+
+/// Подсказка у нижнего края поля: не заслоняет танк, он в середине.
+fn tip(f: &mut Frame, field: Rect, text: &str) {
+    let len = text.chars().count() as u16;
+    let w = (len + 4).min(field.width.saturating_sub(4));
+    let h = if len + 4 <= w { 1 } else { 2 };
+    if field.height < 12 {
+        return;
+    }
+    let y = field.bottom() - h - 2;
+    let area = Rect { x: field.x + (field.width - w) / 2, y, width: w, height: h };
+    f.render_widget(Clear, area);
+    let p = Paragraph::new(paint(text, ACCENT)).wrap(Wrap { trim: true }).centered();
+    f.render_widget(p.bg(color(PANEL)), area);
 }
 
 fn top_bar(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {

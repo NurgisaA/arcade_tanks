@@ -1,7 +1,7 @@
 //! Локальный профиль: последнее имя, адрес и токены аккаунтов.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::{env, fs, io};
 
@@ -14,6 +14,9 @@ pub struct Profile {
     /// Крупный масштаб камеры.
     pub near: bool,
     pub minimap: bool,
+    pub tips_off: bool,
+    /// Прочитанные подсказки.
+    pub tips_seen: BTreeSet<String>,
     /// Последняя выбранная сложность ботов.
     pub skill: protocol::Skill,
     /// Ключ — «ключ сервера|имя»: токен одного сервера никогда не уходит
@@ -31,6 +34,8 @@ impl Default for Profile {
             class: Default::default(),
             near: false,
             minimap: true,
+            tips_off: false,
+            tips_seen: BTreeSet::new(),
             skill: Default::default(),
             tokens: BTreeMap::new(),
             servers: BTreeMap::new(),

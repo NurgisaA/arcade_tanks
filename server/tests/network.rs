@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 use tanks_server::{Config, Server};
 
 fn start(tag: &str) -> SocketAddr {
+    start_with(tag, false)
+}
+
+fn start_with(tag: &str, discovery: bool) -> SocketAddr {
     let data = std::env::temp_dir().join(format!("tanks-test-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -18,7 +22,7 @@ fn start(tag: &str) -> SocketAddr {
                 data,
                 maps: concat!(env!("CARGO_MANIFEST_DIR"), "/../maps").into(),
                 bots: 0,
-                discovery: false,
+                discovery,
                 ..Config::default()
             };
             let s = Server::bind(cfg).await.unwrap();
@@ -445,4 +449,26 @@ fn traffic_is_unreadable_and_plain_clients_are_refused() {
     let mut answer = vec![];
     let _ = old.read_to_end(&mut answer);
     assert!(matches!(decode(&answer[2..]).unwrap(), ServerMsg::Fatal(t) if t.contains("обновите")));
+}
+
+/// Игровой порт любой, а поиск всё равно находит сервер и узнаёт этот порт.
+#[test]
+fn search_finds_a_server_on_any_port() {
+    let addr = start_with("search", true);
+    let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let end = Instant::now() + Duration::from_secs(8);
+    // Рядом могут отвечать и другие серверы этого компьютера.
+    while Instant::now() < end {
+        for port in SEARCH_PORTS {
+            let _ = s.send_to(&probe_packet(), ("127.0.0.1", port));
+        }
+        let mut buf = [0; 256];
+        while let Ok((n, _)) = s.recv_from(&mut buf) {
+            if ServerAd::from_bytes(&buf[..n]).is_some_and(|ad| ad.port == addr.port()) {
+                return;
+            }
+        }
+    }
+    panic!("сервер не нашёлся");
 }

@@ -6,9 +6,9 @@ mod room;
 mod secret;
 mod store;
 
-use protocol::{is_probe, Mode, ServerAd, Skill, DEFAULT_PORT};
+use protocol::{is_probe, Mode, ServerAd, Skill, DEFAULT_PORT, SEARCH_PORTS};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -135,10 +135,19 @@ fn reload_maps(hub: &hub::Hub, dir: &std::path::Path, known_errors: &mut Vec<Str
 }
 
 /// Отвечает на широковещательные запросы клиентов в локальной сети.
+/// Порт поиска не зависит от игрового, иначе клиент не знал бы, куда спрашивать.
 async fn discovery(hub: Arc<hub::Hub>, addr: SocketAddr) {
-    let socket = match UdpSocket::bind(addr).await {
-        Ok(s) => s,
-        Err(e) => return eprintln!("Поиск по локальной сети недоступен: {e}"),
+    // Не на адресе карты: на нём широковещательные запросы не слышны.
+    let ip = if addr.ip().is_loopback() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+    let mut socket = None;
+    for port in SEARCH_PORTS {
+        if let Ok(s) = UdpSocket::bind((ip, port)).await {
+            socket = Some(s);
+            break;
+        }
+    }
+    let Some(socket) = socket else {
+        return eprintln!("Поиск по локальной сети недоступен: порты UDP {SEARCH_PORTS:?} заняты");
     };
     let mut buf = [0u8; 256];
     loop {
