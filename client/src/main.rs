@@ -7,6 +7,7 @@ mod net;
 mod points;
 mod preview;
 mod profile;
+mod report;
 mod smooth;
 mod solo;
 mod tips;
@@ -32,7 +33,8 @@ const HELP: &str = "\
 Использование: tanks [адрес[:порт][#код сервера]] [--name ИМЯ]
                tanks --solo [--skill easy|normal|hard]
                                  игра с ботами без отдельного сервера
-               tanks --demo ФАЙЛ просмотр записи боя
+               tanks --demo [ФАЙЛ]
+                                 запись боя; без имени — последняя скачанная
                --no-update-check не проверять новую версию на GitHub
                --version         показать версию
 
@@ -61,11 +63,12 @@ fn main() -> io::Result<()> {
             "--name" => profile.name = args.next().unwrap_or_default(),
             "--solo" => want_solo = true,
             "--demo" => {
-                let path = args.next().unwrap_or_default();
-                match demo::Player::open(&path) {
+                // Без имени файла — последняя скачанная.
+                let path = args.next().map_or_else(demo::latest, |p| Ok(p.into()));
+                match path.and_then(|p| demo::Player::open(&p)) {
                     Ok(p) => player = Some(p),
                     Err(e) => {
-                        eprintln!("Не удалось открыть запись {path}: {e}");
+                        eprintln!("Не удалось открыть запись: {e}");
                         std::process::exit(2);
                     }
                 }

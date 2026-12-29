@@ -114,7 +114,7 @@ pub enum Event {
     },
 }
 
-/// Сколько всего танк сделал за раунд: по этому учится нейробот.
+/// Сколько всего танк сделал за раунд: для итогов и обучения нейробота.
 #[derive(Clone, Copy, Default)]
 struct Tally {
     dealt: u16,
@@ -122,6 +122,8 @@ struct Tally {
     picked: u16,
     returned: u16,
     shots: u16,
+    hits: u16,
+    built: u16,
 }
 
 struct Tank {
@@ -170,6 +172,8 @@ struct Tank {
     captures: u16,
     assists: u16,
     tally: Tally,
+    /// На какой секунде раунда погиб в последний раз.
+    fell: Option<u16>,
     /// Что делал за последний шаг обучения.
     #[cfg(feature = "gym")]
     done: neural::Act,
@@ -459,6 +463,7 @@ impl Game {
             captures: 0,
             assists: 0,
             tally: Tally::default(),
+            fell: None,
             #[cfg(feature = "gym")]
             done: neural::Act::default(),
             in_round: !late,
@@ -588,7 +593,7 @@ impl Game {
             (t.kills, t.deaths, t.captures, t.assists) = (0, 0, 0, 0);
             t.alive = false;
             t.in_round = true;
-            t.tally = Tally::default();
+            (t.tally, t.fell) = (Tally::default(), None);
             t.kit = Kit::new(self.mode);
             t.watching = None;
         }
@@ -836,6 +841,7 @@ impl Game {
         self.drop_flag(victim);
         if self.is_playing() {
             self.tanks[i].deaths += 1;
+            self.tanks[i].fell = Some((self.elapsed / SEC) as u16);
             if let Some(k) = from.and_then(|id| self.index_of(id)) {
                 self.tanks[k].kills += 1;
                 if let (Mode::Teams, Some(s)) = (self.mode, self.tanks[k].team.index()) {
@@ -898,6 +904,9 @@ impl Game {
                 b.gone = true;
                 self.add_fx(FxKind::Hit, b.x, b.y);
                 self.tanks[i].struck = Some(b.dir.back());
+                if let Some(k) = self.index_of(b.owner) {
+                    self.tanks[k].tally.hits += 1;
+                }
                 self.damage(i, Some(b.owner), b.damage);
             }
         }
@@ -1225,6 +1234,56 @@ impl Game {
             }
             Event::PointLost { point, team } => FeedEvent::PointLost { point: *point, team: *team },
             Event::Call { .. } | Event::Denied { .. } | Event::RoundEnd { .. } => return None,
+        })
+    }
+
+    pub fn now(&self) -> u32 {
+        self.tick
+    }
+
+    /// Имя, номер и кадр каждого участника.
+    pub fn views(&self) -> Vec<(&str, u32, Snapshot)> {
+        self.tanks.iter().filter_map(|t| Some((t.name.as_str(), t.id, self.snapshot(t.id)?))).collect()
+    }
+
+    /// Итоги; есть, когда бой закончен.
+    pub fn report(&self) -> Option<Report> {
+        let Phase::Finished(winner) = &self.phase else { return None };
+        let royale = self.mode == Mode::Royale;
+        let mut rows: Vec<ReportRow> = self
+            .roster()
+            .iter()
+            .filter_map(|e| self.get(e.id))
+            .filter(|t| t.in_round)
+            .map(|t| ReportRow {
+                name: t.name.clone(),
+                team: t.team,
+                bot: t.bot.is_some(),
+                kills: t.kills,
+                deaths: t.deaths,
+                shots: t.tally.shots,
+                hits: t.tally.hits,
+                dealt: t.tally.dealt,
+                taken: t.tally.taken,
+                picked: t.tally.picked,
+                built: t.tally.built,
+                captures: t.captures,
+                assists: t.assists,
+                fell: t.fell.filter(|_| royale),
+            })
+            .collect();
+        if royale {
+            // Чем дольше прожил, тем выше место.
+            rows.sort_by_key(|r| std::cmp::Reverse(r.fell.unwrap_or(u16::MAX)));
+        }
+        let secs = (self.elapsed / SEC) as u16;
+        Some(Report {
+            mode: self.mode,
+            map: self.map.data().name,
+            winner: winner.clone(),
+            score: self.score,
+            secs,
+            rows,
         })
     }
 

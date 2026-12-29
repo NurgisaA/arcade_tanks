@@ -1,8 +1,8 @@
 //! Экраны и панели.
 
-use crate::app::{App, Chat, Match, Screen};
+use crate::app::{App, Chat, Match, Save, Screen};
 use crate::world::{self, color, pickup_color, player_color, Rgb, BLUE, RED};
-use crate::{help, points, preview};
+use crate::{help, points, preview, report};
 use protocol::*;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -490,6 +490,9 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
     keys.extend(narrow.then_some(exit));
     keys.extend([("Q", "класс"), ("Z", "зум"), ("M", "карта")]);
     keys.extend((!narrow).then_some(exit));
+    if app.report.is_some() {
+        keys.push(("I", "итоги"));
+    }
     keys.extend([("?", "помощь"), ("1-6", "реакции")]);
     if let Some(p) = &app.demo {
         let clock = |t: f64| format!("{}:{:02}", t as u32 / 60, t as u32 % 60);
@@ -500,7 +503,14 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
         } + &format!("{} из {}", clock(p.time().min(p.length())), clock(p.length()));
         let play = if p.paused { "дальше" } else { "пауза" };
         let keys = [("Запись", state.as_str()), ("Пробел", play), ("Tab ←→", "другой танк")];
-        let rest = [("Esc", "выйти"), ("1 2 4", "скорость"), ("R", "сначала"), ("Z", "зум"), ("M", "карта")];
+        let rest = [
+            ("Esc", "выйти"),
+            ("1 2 4", "скорость"),
+            ("R", "сначала"),
+            ("Z", "зум"),
+            ("M", "карта"),
+            ("I", "итоги"),
+        ];
         hints(f, foot, &[&keys[..], &rest].concat());
     } else {
         hints(f, foot, &keys);
@@ -512,7 +522,7 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
     };
     top_bar(f, top, app, m, s);
     sidebar(f, right, app, m, s);
-    overlay(f, field, app, m, s);
+    overlay(f, field, app, s);
     if let (Some(text), None) = (app.tips.text(), app.rejoin_left()) {
         tip(f, field, text);
     }
@@ -740,7 +750,7 @@ fn feed_line(e: &FeedEvent, m: &Match, me: u32) -> Line<'static> {
     })
 }
 
-fn overlay(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
+fn overlay(f: &mut Frame, area: Rect, app: &App, s: &Snapshot) {
     let banner = |f: &mut Frame, text: String, col: Rgb| {
         let w = text.chars().count() as u16 + 6;
         let r = Rect { y: area.y + 1, height: 3.min(area.height), ..centered(area, w, 3) };
@@ -768,37 +778,42 @@ fn overlay(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
             }
         }
         Phase::Finished(winner) => {
-            let (text, col) = match winner {
-                Winner::Draw => ("Ничья".to_string(), DIM),
-                Winner::Team(Team::Red) => ("Победили красные!".into(), RED),
-                Winner::Team(_) => ("Победили синие!".into(), BLUE),
-                Winner::Player(n) if *n == app.name => ("Вы победили!".into(), GREEN),
-                Winner::Player(n) => (format!("Победитель: {}", clean_text(n, MAX_NAME)), ACCENT),
-            };
-            let mut lines = vec![Line::from(paint(text, col).bold()).centered(), Line::default()];
-            for (i, e) in m.roster.iter().take(8).enumerate() {
-                let col = player_color(e.id, e.team, app.me);
-                lines.push(Line::from(vec![
-                    paint(format!(" {:>2}. ", i + 1), DIM),
-                    paint(format!("{:<14}", e.name), col).bold(),
-                    paint(format!("убито {:<3} смертей {:<3}", e.kills, e.deaths), TEXT),
-                    paint(
-                        if m.mode == Mode::Control {
-                            format!("точек {}", e.captures)
-                        } else {
-                            String::new()
-                        },
-                        GREEN,
-                    ),
-                ]));
+            if app.report.is_none() {
+                let text = match winner {
+                    Winner::Player(n) => format!("Победитель: {}", clean_text(n, MAX_NAME)),
+                    _ => "Бой окончен".into(),
+                };
+                banner(f, text, ACCENT);
             }
-            lines.push(Line::default());
-            lines.push(Line::from(paint(format!("Новый раунд через {}", s.time_left), DIM)).centered());
-            let r = centered(area, if m.mode == Mode::Control { 54 } else { 46 }, lines.len() as u16 + 2);
-            f.render_widget(Clear, r);
-            f.render_widget(Paragraph::new(lines).block(panel("Итоги боя", col)), r);
         }
     }
+    let ended = matches!(s.phase, Phase::Finished(_));
+    let film = app.demo.as_ref().is_some_and(|p| p.ended());
+    if let (Some(r), true) = (&app.report, ended || film || app.show_report) {
+        report::draw(f, area, r, &app.name, report_note(app, s, ended));
+    }
+}
+
+/// Что можно сделать с итогами: последняя строка таблицы.
+fn report_note(app: &App, s: &Snapshot, ended: bool) -> Line<'static> {
+    let key = |k: &str| Span::from(format!(" {k} ")).bold().fg(color(BG)).bg(color(ACCENT));
+    if app.demo.is_some() {
+        return Line::from(vec![key("R"), paint(" сначала  ", DIM), key("I"), paint(" итоги", DIM)]);
+    }
+    let mut line = match &app.save {
+        Save::None => vec![],
+        Save::Offer(_, size) => {
+            vec![key("K"), paint(format!(" скачать запись, {} КБ   ", size.div_ceil(1024)), TEXT)]
+        }
+        Save::Loading(d) => vec![paint(format!("Скачиваем запись: {}%   ", d.percent()), CYAN)],
+        Save::Done => vec![paint("Запись сохранена: tanks --demo   ", GREEN)],
+    };
+    if ended {
+        line.push(paint(format!("Новый раунд через {}", s.time_left), DIM));
+    } else {
+        line.extend([key("I"), paint(" закрыть", DIM)]);
+    }
+    line.into()
 }
 
 /// Для терминалов без TrueColor: ближайший цвет куба 6×6×6 или серой шкалы.

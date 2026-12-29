@@ -2,6 +2,7 @@
 
 use crate::game::{Event, Game, MapSource};
 use crate::hub::{pack, Hub, Peer, RoomHandle};
+use crate::record::Recorder;
 use crate::store::{key, Stat};
 use protocol::*;
 use std::collections::BTreeMap;
@@ -49,6 +50,12 @@ pub enum Cmd {
         id: u32,
         call: TeamCall,
     },
+    /// Просят кусок записи.
+    Demo {
+        id: u32,
+        demo: u32,
+        from: u32,
+    },
 }
 
 struct Room {
@@ -64,6 +71,11 @@ struct Room {
     /// Последнее намерение каждого игрока и число тактов с ним.
     acks: BTreeMap<u32, (u32, u32)>,
     info: Arc<Mutex<RoomInfo>>,
+    recorder: Option<Recorder>,
+    /// Что разослано за текущий такт: пойдёт в запись.
+    news: Vec<ServerMsg>,
+    /// Последняя законченная запись и её номер.
+    demo: (u32, Vec<u8>),
 }
 
 /// Параметры новой комнаты.
@@ -109,6 +121,9 @@ pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
         held: BTreeMap::new(),
         acks: BTreeMap::new(),
         info: info.clone(),
+        recorder: None,
+        news: vec![],
+        demo: (0, vec![]),
     };
     tokio::spawn(async move {
         let mut ticks = interval(Duration::from_micros(1_000_000 / TICK_RATE as u64));
@@ -142,6 +157,14 @@ impl Room {
         let bytes = pack(msg);
         for p in self.peers.values() {
             p.send_raw(bytes.clone());
+        }
+    }
+
+    /// То же, но попадает и в запись боя.
+    fn tell(&mut self, msg: ServerMsg) {
+        self.broadcast(&msg);
+        if self.recorder.is_some() {
+            self.news.push(msg);
         }
     }
 
@@ -223,6 +246,15 @@ impl Room {
                     }
                 }
             }
+            Cmd::Demo { id, demo, from } => {
+                let Some(p) = self.peers.get(&id) else { return };
+                let left = self.demo.1.get(from as usize..).filter(|d| self.demo.0 == demo && !d.is_empty());
+                let Some(left) = left else {
+                    return p.send(&ServerMsg::Notice("Этой записи на сервере уже нет".into()));
+                };
+                let data = left[..left.len().min(DEMO_PART)].to_vec();
+                p.send(&ServerMsg::DemoPart { id: demo, from, data });
+            }
             Cmd::Call { id, call } => self.game.call(id, call),
             Cmd::React { id, reaction } => {
                 if let Some(p) = self.peers.get(&id) {
@@ -255,7 +287,12 @@ impl Room {
         for (_, ticks) in self.acks.values_mut() {
             *ticks = ticks.saturating_add(1);
         }
-        for e in std::mem::take(&mut self.game.events) {
+        let events = std::mem::take(&mut self.game.events);
+        if events.iter().any(|e| matches!(e, Event::RoundStart)) {
+            self.recorder = Some(Recorder::default());
+        }
+        let ended = events.iter().any(|e| matches!(e, Event::RoundEnd { .. }));
+        for e in events {
             self.on_event(e);
         }
         let tiles = std::mem::take(&mut self.game.changed_tiles);
@@ -267,12 +304,12 @@ impl Room {
                 i.map_version = i.map_version.wrapping_add(1);
                 *self.map.lock().unwrap() = Arc::new(map.clone());
             }
-            self.broadcast(&ServerMsg::Map(map));
+            self.tell(ServerMsg::Map(map));
         } else if !tiles.is_empty() {
-            self.broadcast(&ServerMsg::Tiles(tiles));
+            self.tell(ServerMsg::Tiles(tiles));
         }
         if std::mem::take(&mut self.game.roster_dirty) {
-            self.broadcast(&ServerMsg::Roster(self.game.roster()));
+            self.tell(ServerMsg::Roster(self.game.roster()));
             self.update_info();
         }
         for p in self.peers.values() {
@@ -280,6 +317,21 @@ impl Room {
                 p.send_snapshot(self.acks.get(&p.id).copied().unwrap_or_default(), s);
             }
         }
+        if let Some(r) = &mut self.recorder {
+            r.frame(&self.game, std::mem::take(&mut self.news));
+        }
+        if ended {
+            self.finish_round();
+        }
+    }
+
+    /// Итоги боя всем, запись — тому, кто попросит.
+    fn finish_round(&mut self) {
+        let Some(report) = self.game.report() else { return };
+        let file = self.recorder.take().and_then(|r| r.finish(&self.game, report.clone()));
+        self.demo = (self.demo.0.wrapping_add(1), file.unwrap_or_default());
+        let demo = (!self.demo.1.is_empty()).then_some((self.demo.0, self.demo.1.len() as u32));
+        self.broadcast(&ServerMsg::Report { report, demo });
     }
 
     /// Рейтинг растёт только в игре против людей: ботов «фармить» нельзя.
@@ -337,7 +389,7 @@ impl Room {
             _ => {}
         }
         if let Some(feed) = feed {
-            self.broadcast(&ServerMsg::Feed(feed));
+            self.tell(ServerMsg::Feed(feed));
         }
     }
 }

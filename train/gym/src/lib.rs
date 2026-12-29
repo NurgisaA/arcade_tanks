@@ -160,7 +160,7 @@ pub unsafe extern "C" fn gym_save_demo(g: *mut Gym, k: usize, path: *const c_cha
     let path = CStr::from_ptr(path).to_string_lossy().into_owned();
     let g = &mut *g;
     let demo = g.arenas[k].ready.take();
-    let saved = demo.and_then(|d| d.to_bytes().ok()).is_some_and(|b| std::fs::write(path, b).is_ok());
+    let saved = demo.is_some_and(|b| std::fs::write(path, b).is_ok());
     saved as i32
 }
 

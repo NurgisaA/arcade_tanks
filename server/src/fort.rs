@@ -149,6 +149,7 @@ impl Game {
         }
         let t = &mut self.tanks[i];
         t.kit.blocks -= 1;
+        t.tally.built += 1;
         t.reveal = REVEAL;
         let id = t.id;
         if self.built.iter().filter(|(owner, _)| *owner == id).count() >= STANDING {

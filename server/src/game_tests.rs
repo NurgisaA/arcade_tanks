@@ -1433,3 +1433,50 @@ fn bridge_carries_two_tanks_at_once() {
     assert_eq!(g.map.next_step((8, 10), false, (8, 13)), Some((8, 11)));
     assert_ne!(g.map.next_step((8, 10), true, (8, 13)), Some((8, 11)));
 }
+
+#[test]
+fn round_ends_with_a_report_and_a_replayable_demo() {
+    use crate::record::Recorder;
+    let mut g = Game::new(Mode::Teams, 6, MapSource::Random(Size::Medium), 3);
+    let mut rec: Option<Recorder> = None;
+    let mut seen = vec![];
+    while !matches!(g.phase, Phase::Finished(_)) {
+        g.step();
+        if g.events.iter().any(|e| matches!(e, Event::RoundStart)) {
+            rec = Some(Recorder::default());
+            g.timer = 40 * SEC;
+        }
+        let events = std::mem::take(&mut g.events);
+        let mut news: Vec<_> = events.iter().filter_map(|e| g.feed(e)).map(ServerMsg::Feed).collect();
+        let tiles = std::mem::take(&mut g.changed_tiles);
+        news.extend((!tiles.is_empty()).then_some(ServerMsg::Tiles(tiles)));
+        if let Some(r) = &mut rec {
+            r.frame(&g, news);
+            seen.push(g.views().into_iter().map(|(n, id, s)| (n.to_string(), id, s)).collect::<Vec<_>>());
+        }
+    }
+    let report = g.report().unwrap();
+    let demo = protocol::demo::Demo::from_bytes(&rec.unwrap().finish(&g, report.clone()).unwrap()).unwrap();
+    assert_eq!((&demo.report, demo.players.len(), demo.frames.len()), (&report, 6, seen.len()));
+    assert!(matches!(demo.frames[0].news[..], [ServerMsg::Map(_), ServerMsg::Roster(_), ..]));
+    for (frame, views) in demo.frames.iter().zip(&seen) {
+        for (name, id, snap) in views {
+            let who = demo.players.iter().position(|p| p == name).unwrap();
+            let (got, mut back) = frame.view(who).unwrap();
+            let mut snap = snap.clone();
+            for s in [&mut back, &mut snap] {
+                s.tanks.sort_by_key(|t| t.id);
+                s.pickups.sort_by_key(|p| (p.x, p.y));
+                s.bullets.sort_by_key(|b| (b.x, b.y));
+                s.fx.sort_by_key(|f| (f.x, f.y, f.kind as u8));
+            }
+            assert_eq!((got, back), (*id, snap));
+        }
+    }
+    let sum = |f: fn(&ReportRow) -> u16| report.rows.iter().map(|r| f(r) as u32).sum::<u32>();
+    assert_eq!((report.rows.len(), report.secs), (6, 40));
+    assert!(
+        sum(|r| r.shots) > 0 && sum(|r| r.hits) <= sum(|r| r.shots) && sum(|r| r.dealt) == sum(|r| r.taken)
+    );
+    assert!(report.rows.iter().all(|r| r.fell.is_none()), "только для королевской битвы");
+}

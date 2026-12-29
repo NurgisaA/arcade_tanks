@@ -3,7 +3,7 @@
 
 use super::neural::{Act, EVERY, FACTS, GRID};
 use super::*;
-use protocol::Demo;
+use crate::record::Recorder;
 
 /// Настройки матча.
 #[derive(Clone, Debug)]
@@ -48,9 +48,9 @@ pub struct Arena {
     game: Game,
     ids: Vec<u32>,
     rng: StdRng,
-    demo: Option<Demo>,
+    demo: Option<Recorder>,
     /// Законченная запись последнего матча.
-    pub ready: Option<Demo>,
+    pub ready: Option<Vec<u8>>,
     record: bool,
 }
 
@@ -134,45 +134,24 @@ impl Arena {
         self.ids = Self::learners(&self.setup, &self.game);
         self.demo = None;
         if self.record {
-            let me = self.ids[0];
-            let tanks = self.game.tanks.iter();
-            let mut players: Vec<(u32, String)> = tanks.map(|t| (t.id, t.name.clone())).collect();
-            players.sort_by_key(|p| p.0 != me);
-            let foes: Vec<String> = players[1..].iter().map(|p| p.1.clone()).collect();
-            let title = format!("{} — {}", self.game.name(me), foes.join(", "));
-            self.demo =
-                Some(Demo { version: VERSION, title, mode: self.setup.mode, players, frames: vec![] });
-            self.film(0);
+            self.demo = Some(Recorder::default());
+            self.film();
         }
     }
 
-    fn film(&mut self, tick: u32) {
+    fn film(&mut self) {
         let g = &mut self.game;
-        let Some(demo) = &mut self.demo else {
-            g.events.clear();
-            g.changed_tiles.clear();
-            return;
-        };
-        let mut add = |m: ServerMsg| demo.frames.push((tick, 0, m));
-        if std::mem::take(&mut g.map_replaced) {
-            add(ServerMsg::Map(g.map.data()));
-        } else if !g.changed_tiles.is_empty() {
-            add(ServerMsg::Tiles(g.changed_tiles.clone()));
+        let (events, tiles) = (std::mem::take(&mut g.events), std::mem::take(&mut g.changed_tiles));
+        let Some(demo) = &mut self.demo else { return };
+        let mut news = vec![];
+        if !tiles.is_empty() {
+            news.push(ServerMsg::Tiles(tiles));
         }
-        g.changed_tiles.clear();
         if std::mem::take(&mut g.roster_dirty) {
-            add(ServerMsg::Roster(g.roster()));
+            news.push(ServerMsg::Roster(g.roster()));
         }
-        for e in std::mem::take(&mut g.events) {
-            if let Some(f) = g.feed(&e) {
-                add(ServerMsg::Feed(f));
-            }
-        }
-        for (id, _) in &demo.players {
-            if let Some(snap) = g.snapshot(*id) {
-                demo.frames.push((tick, *id, ServerMsg::Snapshot { ack: (0, 0), snap }));
-            }
-        }
+        news.extend(events.iter().filter_map(|e| g.feed(e)).map(ServerMsg::Feed));
+        demo.frame(g, news);
     }
 
     fn before(&self, id: u32) -> Before {
@@ -240,8 +219,7 @@ impl Arena {
                     _ => {}
                 }
             }
-            let tick = self.game.tick;
-            self.film(tick);
+            self.film();
             if over {
                 break;
             }
@@ -285,7 +263,8 @@ impl Arena {
             s.label.copy_from_slice(&[t.done.go, t.done.fire as u8, t.done.build as u8]);
         }
         if over {
-            self.ready = self.demo.take();
+            let report = self.game.report().unwrap_or_default();
+            self.ready = self.demo.take().and_then(|d| d.finish(&self.game, report));
             self.restart();
         }
         self.look(slots);

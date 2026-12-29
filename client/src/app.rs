@@ -1,7 +1,7 @@
 //! Состояние клиента. Здесь нет игровой логики: только то, что прислал сервер.
 
 use crate::controls::{latin, Controls};
-use crate::demo::Player;
+use crate::demo::{Download, Player};
 use crate::fog::Fog;
 use crate::net::{split_code, Conn, Expect, Finder, NetEvent, OpenError};
 use crate::profile::Profile;
@@ -101,6 +101,15 @@ struct Rejoin {
     attempt: Option<Receiver<Result<Conn, OpenError>>>,
 }
 
+/// Запись последнего боя: можно ли её скачать и что уже скачано.
+pub enum Save {
+    None,
+    /// Номер и размер записи на сервере.
+    Offer(u32, u32),
+    Loading(Download),
+    Done,
+}
+
 pub enum Screen {
     Connect,
     Lobby,
@@ -116,6 +125,11 @@ pub struct App {
     pub finder: Finder,
     /// Открытая запись боя: тогда сети нет.
     pub demo: Option<Player>,
+    /// Итоги последнего боя.
+    pub report: Option<Report>,
+    /// Открыты ли они посреди следующего боя.
+    pub show_report: bool,
+    pub save: Save,
     /// Экран входа: 0 — имя, 1 — адрес, дальше найденные серверы.
     pub field: usize,
     /// Куда подключаемся; может быть с кодом: «адрес#код».
@@ -159,6 +173,9 @@ impl App {
             profile,
             finder: Finder::new(),
             demo: None,
+            report: None,
+            show_report: false,
+            save: Save::None,
             field,
             connecting: None,
             untrusted: None,
@@ -276,6 +293,7 @@ impl App {
         self.me = player.me();
         self.name = player.name();
         self.on_msg(player.joined());
+        self.report = Some(player.report().clone());
         self.demo = Some(player);
         if let Screen::Game(m) = &mut self.screen {
             m.smooth = Smooth::new(0, 0.0);
@@ -317,12 +335,14 @@ impl App {
         match code {
             KeyCode::Esc => self.quit = true,
             KeyCode::Char(' ') => p.paused = !p.paused,
+            KeyCode::Char(c) if latin(c) == 'i' => self.show_report = !self.show_report,
             KeyCode::Tab | KeyCode::Right | KeyCode::Down => self.demo_switch(1),
             KeyCode::BackTab | KeyCode::Left | KeyCode::Up => self.demo_switch(-1),
             KeyCode::Char(c @ ('1' | '2' | '4')) => p.speed = c as u8 - b'0',
             KeyCode::Char(c) if latin(c) == 'r' => {
                 if let Some(mut p) = self.demo.take() {
                     p.rewind();
+                    self.show_report = false;
                     self.watch(p);
                 }
             }
@@ -404,6 +424,13 @@ impl App {
         }
         if matches!(self.screen, Screen::Lobby) {
             self.ask_preview(now);
+        }
+        let ask = match &mut self.save {
+            Save::Loading(d) => d.ask(now).map(|from| ClientMsg::Demo { id: d.id, from }),
+            _ => None,
+        };
+        if let Some(m) = ask {
+            self.send(m);
         }
         let state = self.controls.state();
         if let Screen::Game(m) = &mut self.screen {
@@ -530,9 +557,32 @@ impl App {
             }
             ServerMsg::LeftRoom => {
                 self.room = None;
+                (self.report, self.show_report, self.save) = (None, false, Save::None);
                 self.screen = Screen::Lobby;
                 self.chat = Chat::default();
                 self.next_refresh = Instant::now();
+            }
+            ServerMsg::Report { mut report, demo } => {
+                report.rows.truncate(64);
+                self.report = Some(report);
+                self.save = demo.map_or(Save::None, |(id, size)| Save::Offer(id, size));
+            }
+            ServerMsg::DemoPart { id, from, data } => {
+                let Save::Loading(d) = &mut self.save else { return };
+                if d.part(id, from, &data, Instant::now()) {
+                    let map = self.report.as_ref().map_or("", |r| &r.map);
+                    self.save = match d.save(map) {
+                        Ok(path) => {
+                            self.say(format!("Запись: {}", path.display()));
+                            Save::Done
+                        }
+                        Err(e) => {
+                            let text = format!("Запись не сохранена: {e}");
+                            self.say(text);
+                            Save::None
+                        }
+                    };
+                }
             }
             ServerMsg::Pong(n) => {
                 if let Some((_, t)) = self.ping_sent.filter(|(m, _)| *m == n) {
@@ -873,7 +923,16 @@ impl App {
 
     fn game_key(&mut self, code: KeyCode) {
         match code {
+            KeyCode::Esc if self.show_report => self.show_report = false,
             KeyCode::Esc => self.send(ClientMsg::LeaveRoom),
+            KeyCode::Char(c) if latin(c) == 'i' => {
+                self.show_report = !self.show_report && self.report.is_some()
+            }
+            KeyCode::Char(c) if latin(c) == 'k' => {
+                if let Save::Offer(id, size) = self.save {
+                    self.save = Save::Loading(Download::new(id, size));
+                }
+            }
             KeyCode::Enter => self.open_chat(false),
             KeyCode::Char(c @ '1'..='6') => {
                 self.send(ClientMsg::React(Reaction::ALL[c as usize - '1' as usize]));

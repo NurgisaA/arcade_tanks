@@ -8,12 +8,13 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io;
 
 pub mod crypto;
+pub mod demo;
 mod mapfile;
 pub mod motion;
 pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 12;
+pub const VERSION: u16 = 13;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -400,6 +401,11 @@ pub enum ClientMsg {
     },
     React(Reaction),
     Call(TeamCall),
+    /// Кусок записи боя `id`, начиная с байта `from`.
+    Demo {
+        id: u32,
+        from: u32,
+    },
     Ping(u32),
 }
 
@@ -585,6 +591,51 @@ pub struct Snapshot {
     pub fx: Vec<Fx>,
 }
 
+/// Итоги боя.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Report {
+    pub mode: Mode,
+    pub map: String,
+    pub winner: Winner,
+    pub score: [u16; 2],
+    pub secs: u16,
+    /// Лучшие вперёд.
+    pub rows: Vec<ReportRow>,
+}
+
+impl Default for Report {
+    fn default() -> Self {
+        let (mode, winner) = (Mode::Ffa, Winner::Draw);
+        Self { mode, map: String::new(), winner, score: [0; 2], secs: 0, rows: vec![] }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct ReportRow {
+    pub name: String,
+    pub team: Team,
+    pub bot: bool,
+    pub kills: u16,
+    pub deaths: u16,
+    pub shots: u16,
+    pub hits: u16,
+    pub dealt: u16,
+    pub taken: u16,
+    pub picked: u16,
+    pub built: u16,
+    pub captures: u16,
+    pub assists: u16,
+    /// Секунда гибели в королевской битве; `None` — дожил.
+    pub fell: Option<u16>,
+}
+
+impl ReportRow {
+    /// Точность в процентах; без выстрелов её нет.
+    pub fn accuracy(&self) -> Option<u32> {
+        (self.shots > 0).then(|| (self.hits as u32 * 100 / self.shots as u32).min(100))
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct RosterEntry {
     pub id: u32,
@@ -698,37 +749,23 @@ pub enum ServerMsg {
         x: i16,
         y: i16,
     },
+    /// Итоги боя; `demo` — номер и размер записи, если её можно скачать.
+    Report {
+        report: Report,
+        demo: Option<(u32, u32)>,
+    },
+    DemoPart {
+        id: u32,
+        from: u32,
+        data: Vec<u8>,
+    },
     Pong(u32),
 }
 
+/// Сколько байт записи помещается в одно сообщение.
+pub const DEMO_PART: usize = 32 * 1024;
+
 // ---------------------------------------------------------------- кадры
-
-/// Запись боя: всё, что сервер прислал бы каждому участнику.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-pub struct Demo {
-    pub version: u16,
-    pub title: String,
-    pub mode: Mode,
-    /// Участники; первый — главный герой.
-    pub players: Vec<(u32, String)>,
-    /// Такт, кому (0 — всем) и сообщение.
-    pub frames: Vec<(u32, u32, ServerMsg)>,
-}
-
-impl Demo {
-    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
-        postcard::to_stdvec(self).map_err(bad_data)
-    }
-
-    pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        // Версия записана первой: старую запись узнаём до разбора остального.
-        let (version, _) = postcard::take_from_bytes::<u16>(bytes).map_err(bad_data)?;
-        if version != VERSION {
-            return Err(bad_data("запись сделана другой версией игры"));
-        }
-        postcard::from_bytes(bytes).map_err(bad_data)
-    }
-}
 
 /// Кадр: длина (u16 LE) и тело в формате postcard.
 pub fn encode<T: Serialize>(msg: &T) -> io::Result<Vec<u8>> {

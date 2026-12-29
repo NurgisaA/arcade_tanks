@@ -1,8 +1,79 @@
-//! Просмотр записи боя: тот же экран, что в игре, только сообщения идут не с
-//! сервера, а из файла.
+//! Записи боёв: просмотр и скачивание с сервера.
+//!
+//! Просмотр — тот же экран, что в игре, только сообщения идут из файла.
 
-use protocol::{Demo, ServerMsg, TICK_RATE};
-use std::time::Instant;
+use protocol::demo::Demo;
+use protocol::{Report, ServerMsg, TICK_RATE};
+use std::collections::VecDeque;
+use std::io;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Папка скачанных записей.
+pub fn folder() -> PathBuf {
+    crate::profile::dir().unwrap_or_default().join("demos")
+}
+
+/// Самая свежая из скачанных записей.
+pub fn latest() -> io::Result<PathBuf> {
+    let files = std::fs::read_dir(folder())?.flatten().map(|e| e.path());
+    files
+        .filter(|p| p.extension().is_some_and(|e| e == "demo"))
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "скачанных записей пока нет"))
+}
+
+/// Чаще сервер куски не отдаёт.
+const PACE: Duration = Duration::from_millis(40);
+const RETRY: Duration = Duration::from_secs(2);
+
+/// Скачивание записи: просим по куску, следующий — после предыдущего.
+pub struct Download {
+    pub id: u32,
+    size: usize,
+    data: Vec<u8>,
+    asked: Option<Instant>,
+}
+
+impl Download {
+    pub fn new(id: u32, size: u32) -> Self {
+        Self { id, size: size as usize, data: vec![], asked: None }
+    }
+
+    pub fn percent(&self) -> usize {
+        self.data.len() * 100 / self.size.max(1)
+    }
+
+    /// С какого байта просить следующий кусок, если пора.
+    pub fn ask(&mut self, now: Instant) -> Option<u32> {
+        if self.asked.is_some_and(|t| now < t) {
+            return None;
+        }
+        self.asked = Some(now + RETRY);
+        Some(self.data.len() as u32)
+    }
+
+    /// Принимает кусок; `true` — запись получена целиком.
+    pub fn part(&mut self, id: u32, from: u32, data: &[u8], now: Instant) -> bool {
+        // Лишнее и повторное не нужно: размер объявлен заранее.
+        if id == self.id && from as usize == self.data.len() && self.data.len() + data.len() <= self.size {
+            self.data.extend_from_slice(data);
+            self.asked = Some(now + PACE);
+        }
+        self.data.len() == self.size
+    }
+
+    /// Сохраняет запись и возвращает имя файла.
+    pub fn save(&self, map: &str) -> io::Result<PathBuf> {
+        Demo::from_bytes(&self.data)?; // битую не сохраняем
+        let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let map: String = map.chars().filter(|c| c.is_alphanumeric()).collect();
+        let path = folder().join(format!("{secs}-{map}.demo"));
+        std::fs::create_dir_all(folder())?;
+        std::fs::write(&path, &self.data)?;
+        Ok(path)
+    }
+}
 
 pub struct Player {
     demo: Demo,
@@ -11,27 +82,45 @@ pub struct Player {
     next: usize,
     /// Чьими глазами смотрим: номер в списке участников.
     who: usize,
+    me: u32,
+    ready: VecDeque<ServerMsg>,
     last: Instant,
     pub speed: u8,
     pub paused: bool,
 }
 
 impl Player {
-    pub fn open(path: &str) -> std::io::Result<Self> {
+    pub fn open(path: &std::path::Path) -> io::Result<Self> {
         Ok(Self::new(Demo::from_bytes(&std::fs::read(path)?)?))
     }
 
     pub fn new(demo: Demo) -> Self {
-        Self { demo, at: 0.0, next: 0, who: 0, last: Instant::now(), speed: 1, paused: false }
+        let mut p = Self {
+            demo,
+            at: 0.0,
+            next: 0,
+            who: 0,
+            me: 0,
+            ready: VecDeque::new(),
+            last: Instant::now(),
+            speed: 1,
+            paused: false,
+        };
+        p.rewind();
+        p
     }
 
+    /// Номер танка, за которым смотрим.
     pub fn me(&self) -> u32 {
-        self.demo.players.get(self.who).map_or(0, |p| p.0)
+        self.me
     }
 
-    /// Имя того, чьими глазами смотрим.
     pub fn name(&self) -> String {
-        self.demo.players.get(self.who).map_or(String::new(), |p| p.1.clone())
+        self.demo.players.get(self.who).cloned().unwrap_or_default()
+    }
+
+    pub fn report(&self) -> &Report {
+        &self.demo.report
     }
 
     pub fn joined(&self) -> ServerMsg {
@@ -40,6 +129,8 @@ impl Player {
 
     pub fn rewind(&mut self) {
         (self.at, self.next, self.last) = (0.0, 0, Instant::now());
+        self.ready.clear();
+        self.me = self.demo.frames.first().and_then(|f| f.view(self.who)).map_or(0, |v| v.0);
     }
 
     pub fn time(&self) -> f64 {
@@ -47,8 +138,8 @@ impl Player {
     }
 
     fn second(&self, k: usize) -> f64 {
-        let start = self.demo.frames.first().map_or(0, |f| f.0);
-        self.demo.frames.get(k).map_or(f64::MAX, |f| f.0.saturating_sub(start) as f64 / TICK_RATE as f64)
+        let start = self.demo.frames.first().map_or(0, |f| f.tick);
+        self.demo.frames.get(k).map_or(f64::MAX, |f| f.tick.saturating_sub(start) as f64 / TICK_RATE as f64)
     }
 
     pub fn length(&self) -> f64 {
@@ -58,10 +149,17 @@ impl Player {
     /// Другой участник: на `by` мест дальше по списку. Возвращает последний
     /// кадр его глазами — без него на паузе ничего бы не изменилось.
     pub fn switch(&mut self, by: isize) -> Option<ServerMsg> {
-        self.who = (self.who as isize + by).rem_euclid(self.demo.players.len().max(1) as isize) as usize;
-        let me = self.me();
-        let past = &self.demo.frames[..self.next.min(self.demo.frames.len())];
-        past.iter().rev().find(|f| f.1 == me).map(|f| f.2.clone())
+        let n = self.demo.players.len().max(1) as isize;
+        let past = &self.demo.frames[..self.next];
+        for k in 1..=n {
+            let who = (self.who as isize + by * k).rem_euclid(n) as usize;
+            // Кто ещё не пришёл или уже вышел, того пропускаем.
+            if let Some((id, snap)) = past.last().and_then(|f| f.view(who)) {
+                (self.who, self.me) = (who, id);
+                return Some(ServerMsg::Snapshot { ack: (0, 0), snap });
+            }
+        }
+        None
     }
 
     /// Двигает время записи.
@@ -75,60 +173,63 @@ impl Player {
 
     /// Следующее сообщение, если его время пришло.
     pub fn poll(&mut self) -> Option<ServerMsg> {
-        while self.second(self.next) <= self.at {
+        while self.ready.is_empty() && self.second(self.next) <= self.at {
+            let f = &self.demo.frames[self.next];
             self.next += 1;
-            let (_, to, msg) = &self.demo.frames[self.next - 1];
-            if *to == 0 || *to == self.me() {
-                return Some(msg.clone());
+            self.ready.extend(f.news.iter().cloned());
+            if let Some((id, snap)) = f.view(self.who) {
+                self.me = id;
+                self.ready.push_back(ServerMsg::Snapshot { ack: (0, 0), snap });
             }
         }
-        None
+        self.ready.pop_front()
     }
 
     pub fn ended(&self) -> bool {
-        self.next >= self.demo.frames.len()
+        self.next >= self.demo.frames.len() && self.at >= self.length()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::{Mode, VERSION};
-    use std::time::Duration;
+    use protocol::demo::Writer;
+    use protocol::Mode;
+
+    fn demo(ticks: &[u32]) -> Vec<u8> {
+        let mut w = Writer::default();
+        ticks.iter().for_each(|t| w.frame(*t, vec![ServerMsg::Pong(*t)], vec![]));
+        w.finish(Mode::Ffa, Report::default())
+    }
 
     #[test]
     fn messages_come_at_their_time() {
-        let frames = vec![
-            (30, 0, ServerMsg::Pong(1)),
-            (31, 7, ServerMsg::Pong(2)),
-            (31, 8, ServerMsg::Pong(20)),
-            (60, 0, ServerMsg::Pong(3)),
-        ];
-        let demo = Demo {
-            version: VERSION,
-            title: "x".into(),
-            mode: Mode::Ffa,
-            players: vec![(7, "А".into()), (8, "Б".into())],
-            frames,
-        };
-        assert_eq!(Demo::from_bytes(&demo.to_bytes().unwrap()).unwrap(), demo);
-        let mut old = demo.clone();
-        old.version = VERSION - 1;
-        assert!(Demo::from_bytes(&old.to_bytes().unwrap()).is_err(), "запись старой версии");
-        let mut p = Player::new(demo);
+        let mut p = Player::new(Demo::from_bytes(&demo(&[30, 31, 60])).unwrap());
         let step = |p: &mut Player| p.advance(p.last + Duration::from_millis(100));
-        assert_eq!((p.poll(), p.poll()), (Some(ServerMsg::Pong(1)), None));
+        assert_eq!((p.poll(), p.poll()), (Some(ServerMsg::Pong(30)), None));
         step(&mut p);
-        assert_eq!((p.poll(), p.poll()), (Some(ServerMsg::Pong(2)), None));
+        assert_eq!((p.poll(), p.poll()), (Some(ServerMsg::Pong(31)), None));
         p.paused = true;
-        assert_eq!((p.switch(1), p.me(), p.name()), (Some(ServerMsg::Pong(20)), 8, "Б".into()));
-        assert_eq!((p.switch(1), p.me()), (Some(ServerMsg::Pong(2)), 7), "по кругу");
         (0..20).for_each(|_| step(&mut p));
-        assert_eq!(p.poll(), None, "пауза");
+        assert!(p.poll().is_none() && p.switch(1).is_none(), "пауза");
         (p.paused, p.speed) = (false, 4);
         (0..3).for_each(|_| step(&mut p));
-        assert_eq!((p.poll(), p.poll(), p.ended()), (Some(ServerMsg::Pong(3)), None, true));
+        assert_eq!((p.poll(), p.poll(), p.ended()), (Some(ServerMsg::Pong(60)), None, true));
         p.rewind();
         assert!(p.poll().is_some() && !p.ended());
+    }
+
+    #[test]
+    fn download_survives_loss_and_nonsense() {
+        let bytes: Vec<u8> = (0..100).collect();
+        let (mut d, now) = (Download::new(7, 100), Instant::now());
+        assert_eq!((d.ask(now), d.ask(now)), (Some(0), None), "по одному куску");
+        assert_eq!(d.ask(now + RETRY), Some(0), "ответ потерялся — просим снова");
+        assert!(!d.part(7, 0, &bytes[..60], now));
+        assert!(!d.part(7, 0, &bytes[..60], now) && !d.part(8, 60, &bytes[60..], now));
+        assert!(!d.part(7, 60, &[0; 90], now), "больше объявленного");
+        assert_eq!((d.percent(), d.ask(now + PACE)), (60, Some(60)));
+        assert!(d.part(7, 60, &bytes[60..], now) && d.data == bytes);
+        assert!(d.save("x").is_err(), "это не запись боя");
     }
 }

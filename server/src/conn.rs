@@ -160,6 +160,7 @@ struct Session {
     call: Limiter,
     create: Limiter,
     preview: Limiter,
+    demo: Limiter,
 }
 
 impl Session {
@@ -175,6 +176,7 @@ impl Session {
             call: Limiter::new(0.5, 3.0),
             create: Limiter::new(0.1, 3.0),
             preview: Limiter::new(4.0, 20.0),
+            demo: Limiter::new(30.0, 60.0),
         }
     }
 
@@ -318,6 +320,11 @@ impl Session {
             ClientMsg::Call(call) => {
                 if self.call.allow() {
                     self.to_room(Cmd::Call { id, call }).await;
+                }
+            }
+            ClientMsg::Demo { id: demo, from } => {
+                if self.demo.allow() {
+                    self.to_room(Cmd::Demo { id, demo, from }).await;
                 }
             }
             ClientMsg::React(reaction) => {
