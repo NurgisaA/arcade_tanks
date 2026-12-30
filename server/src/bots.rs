@@ -181,6 +181,11 @@ impl BotBrain {
         brain
     }
 
+    /// Решает нейросеть, а не правила.
+    pub(super) fn neural(&self) -> bool {
+        self.mind.is_some() && !self.watched
+    }
+
     pub(super) fn set_skill(&mut self, skill: Skill) {
         self.skill = skill;
         self.mind = (skill == Skill::Neuro).then(|| Box::new(neural::Mind::thinking()));

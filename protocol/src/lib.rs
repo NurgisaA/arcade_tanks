@@ -27,6 +27,8 @@ pub const MAX_CLIENT_FRAME: usize = 24 * 1024;
 pub const MAX_CHAT: usize = 120;
 pub const MIN_NAME: usize = 2;
 pub const MAX_NAME: usize = 12;
+/// Имя вместе с припиской бота: «[BOT] » или «[AI] ».
+pub const MAX_TITLE: usize = MAX_NAME + 6;
 pub const MAX_ROOM_NAME: usize = 20;
 pub const MAX_FILL: u8 = 14;
 /// Сколько игроков сервер перечисляет в списке подключённых.

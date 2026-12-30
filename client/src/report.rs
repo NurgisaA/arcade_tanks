@@ -2,7 +2,7 @@
 
 use crate::ui::{centered, paint, panel, ACCENT, DIM, GREEN, TEXT};
 use crate::world::{BLUE, RED};
-use protocol::{clean_text, Mode, Report, ReportRow, Team, Winner, MAX_NAME};
+use protocol::{clean_text, Mode, Report, ReportRow, Team, Winner, MAX_TITLE};
 use ratatui::layout::Rect;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
@@ -47,7 +47,7 @@ pub fn draw(f: &mut Frame, area: Rect, r: &Report, me: &str, note: Line<'static>
         Winner::Team(Team::Red) => ("Победили красные!".into(), RED),
         Winner::Team(_) => ("Победили синие!".into(), BLUE),
         Winner::Player(n) if n == me => ("Вы победили!".into(), GREEN),
-        Winner::Player(n) => (format!("Победитель: {}", clean_text(n, MAX_NAME)), ACCENT),
+        Winner::Player(n) => (format!("Победитель: {}", clean_text(n, MAX_TITLE)), ACCENT),
     };
     let mut room = (area.width as usize).saturating_sub(4 + 18);
     let list: Vec<Column> = columns(r.mode)
@@ -75,12 +75,12 @@ pub fn draw(f: &mut Frame, area: Rect, r: &Report, me: &str, note: Line<'static>
         DIM,
     ));
     let mut lines = vec![Line::from(head).centered(), Line::default()];
-    let mut titles = vec![paint(format!("{:18}", ""), DIM)];
+    let mut titles = vec![paint(format!("{:24}", ""), DIM)];
     titles.extend(list.iter().map(|c| paint(format!("{:>w$}", c.title, w = c.width), DIM)));
     lines.push(titles.into());
     let height = (area.height as usize).saturating_sub(7).max(1);
     for (k, row) in r.rows.iter().take(height).enumerate() {
-        let name = clean_text(&row.name, MAX_NAME);
+        let name = clean_text(&row.name, MAX_TITLE);
         let mine = row.name == me;
         let color = match row.team {
             Team::Red => RED,
@@ -91,7 +91,7 @@ pub fn draw(f: &mut Frame, area: Rect, r: &Report, me: &str, note: Line<'static>
         let mark = if mine { "►" } else { " " };
         let mut spans = vec![
             paint(format!("{mark}{:>2}. ", k + 1), if mine { ACCENT } else { DIM }),
-            paint(format!("{name:<13}"), color).bold(),
+            paint(format!("{name:<19}"), color).bold(),
         ];
         for (c, top) in list.iter().zip(&best) {
             let v = (c.value)(row);
@@ -108,7 +108,7 @@ pub fn draw(f: &mut Frame, area: Rect, r: &Report, me: &str, note: Line<'static>
         lines.push(spans.into());
     }
     lines.extend([Line::default(), note.centered()]);
-    let w = 18 + list.iter().map(|c| c.width).sum::<usize>() + 4;
+    let w = 24 + list.iter().map(|c| c.width).sum::<usize>() + 4;
     let r = centered(area, w.max(46) as u16, lines.len() as u16 + 2);
     f.render_widget(Clear, r);
     f.render_widget(Paragraph::new(lines).block(panel("Итоги боя", col)), r);

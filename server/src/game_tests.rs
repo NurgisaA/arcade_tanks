@@ -1562,3 +1562,18 @@ fn neurobot_speed() {
     (0..3000).for_each(|_| _ = crate::net::Net::get().decide(&grid, &facts, &mut rng));
     println!("сеть: {} мкс", start.elapsed().as_micros() / 3000);
 }
+
+#[test]
+fn bots_are_marked_and_players_cannot_fake_it() {
+    let mut g = Game::new(Mode::Ffa, 4, MapSource::Random(Size::Small), 5);
+    g.join(1, "Аня".into(), Class::Medium, Team::Solo);
+    let marked = |g: &Game, kind: &str| {
+        let list = g.roster();
+        assert!(list.iter().all(|e| e.name.chars().count() <= MAX_TITLE && !valid_name(&e.name) == e.bot));
+        list.iter().filter(|e| e.name.starts_with(kind)).count()
+    };
+    assert_eq!((marked(&g, "[BOT] "), marked(&g, "[AI] ")), (3, 0));
+    let g = g.with_skill(Skill::Neuro);
+    assert_eq!((marked(&g, "[BOT] "), marked(&g, "[AI] ")), (0, 3));
+    assert_eq!(g.name(1), "Аня");
+}

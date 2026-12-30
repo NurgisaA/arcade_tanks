@@ -182,6 +182,15 @@ struct Tank {
 }
 
 impl Tank {
+    /// Имя для показа. Игрок так назваться не может: скобки и пробел запрещены.
+    fn title(&self) -> String {
+        let kind = match &self.bot {
+            None => return self.name.clone(),
+            Some(b) if b.neural() => "AI",
+            Some(_) => "BOT",
+        };
+        format!("[{kind}] {}", self.name)
+    }
     fn has(&self, kind: PickupKind) -> bool {
         self.effects[kind as usize] > 0
     }
@@ -333,7 +342,7 @@ impl Game {
     }
 
     pub fn name(&self, id: u32) -> String {
-        self.get(id).map_or_else(|| "?".into(), |t| t.name.clone())
+        self.get(id).map_or_else(|| "?".into(), |t| t.title())
     }
 
     pub fn team(&self, id: u32) -> Team {
@@ -1260,8 +1269,8 @@ impl Game {
     }
 
     /// Имя, номер и кадр каждого участника.
-    pub fn views(&self) -> Vec<(&str, u32, Snapshot)> {
-        self.tanks.iter().filter_map(|t| Some((t.name.as_str(), t.id, self.snapshot(t.id)?))).collect()
+    pub fn views(&self) -> Vec<(String, u32, Snapshot)> {
+        self.tanks.iter().filter_map(|t| Some((t.title(), t.id, self.snapshot(t.id)?))).collect()
     }
 
     /// Итоги; есть, когда бой закончен.
@@ -1274,7 +1283,7 @@ impl Game {
             .filter_map(|e| self.get(e.id))
             .filter(|t| t.in_round)
             .map(|t| ReportRow {
-                name: t.name.clone(),
+                name: t.title(),
                 team: t.team,
                 bot: t.bot.is_some(),
                 kills: t.kills,
@@ -1311,7 +1320,7 @@ impl Game {
             .iter()
             .map(|t| RosterEntry {
                 id: t.id,
-                name: t.name.clone(),
+                name: t.title(),
                 team: t.team,
                 class: t.class,
                 bot: t.bot.is_some(),

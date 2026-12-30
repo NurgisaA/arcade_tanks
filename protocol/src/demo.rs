@@ -115,13 +115,13 @@ impl Writer {
     }
 
     /// `views` — имя, номер танка и кадр каждого участника.
-    pub fn frame(&mut self, tick: u32, news: Vec<ServerMsg>, views: Vec<(&str, u32, Snapshot)>) {
+    pub fn frame(&mut self, tick: u32, news: Vec<ServerMsg>, views: Vec<(String, u32, Snapshot)>) {
         let mut list = vec![];
         for (name, id, snap) in views {
             // Вернувшийся после обрыва занимает своё прежнее место.
-            let k = self.players.iter().position(|p| p == name).unwrap_or(self.players.len());
+            let k = self.players.iter().position(|p| *p == name).unwrap_or(self.players.len());
             if k == self.players.len() {
-                self.players.push(name.into());
+                self.players.push(name);
             }
             if k < MAX_VIEWERS {
                 list.push((k as u8, id, snap));
@@ -218,9 +218,9 @@ mod tests {
     fn everyone_gets_back_exactly_what_they_saw() {
         let (a, b) = (snap(5, 4, &[1, 1, 2]), snap(5, 2, &[1, 3]));
         let mut w = Writer::default();
-        w.frame(5, vec![ServerMsg::Pong(1)], vec![("А", 10, a.clone()), ("Б", 20, b.clone())]);
+        w.frame(5, vec![ServerMsg::Pong(1)], vec![("А".into(), 10, a.clone()), ("Б".into(), 20, b.clone())]);
         // «Б» вернулся под новым номером, пришёл «В».
-        w.frame(6, vec![], vec![("В", 30, a.clone()), ("Б", 21, b.clone())]);
+        w.frame(6, vec![], vec![("В".into(), 30, a.clone()), ("Б".into(), 21, b.clone())]);
         let bytes = w.finish(Mode::Ctf, Report::default());
         let d = Demo::from_bytes(&bytes).unwrap();
         assert_eq!((d.mode, d.players), (Mode::Ctf, vec!["А".to_string(), "Б".into(), "В".into()]));

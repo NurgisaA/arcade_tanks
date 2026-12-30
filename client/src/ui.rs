@@ -726,6 +726,8 @@ fn sidebar(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
     f.render_widget(Paragraph::new(lines).block(panel(&app.name, col)), tank);
 
     let (ctf, control) = (m.mode == Mode::Ctf, m.mode == Mode::Control);
+    // Рамка, значок, счёт и столбец режима с промежутками.
+    let room = (roster.width as usize).saturating_sub(2 + 2 + 7 + if control { 6 } else { ctf as usize * 4 });
     let rows = m.roster.iter().map(|e| {
         let col = if e.alive && !e.away { player_color(e.id, e.team, app.me) } else { DIM };
         let mark = match (e.id == app.me, e.alive) {
@@ -738,7 +740,10 @@ fn sidebar(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
                 Class::Sniper => "◎",
             },
         };
-        let name = paint(format!("{mark} {}", e.name), col);
+        // Когда тесно, имя важнее приписки «[BOT]».
+        let short = e.name.split_once("] ").map_or(e.name.as_str(), |(_, n)| n);
+        let name = if e.name.chars().count() > room { short } else { &e.name };
+        let name = paint(format!("{mark} {name}"), col);
         let name = if e.id == app.me { name.bold() } else { name };
         let mut cells = vec![Line::from(name)];
         if ctf {
@@ -786,7 +791,7 @@ fn sidebar(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
 
 fn feed_line(e: &FeedEvent, m: &Match, me: u32) -> Line<'static> {
     let who = |name: &String| {
-        let name = clean_text(name, MAX_NAME);
+        let name = clean_text(name, MAX_TITLE);
         let col = m.roster.iter().find(|r| r.name == name).map_or(TEXT, |r| player_color(r.id, r.team, me));
         paint(name, col).bold()
     };
@@ -795,7 +800,11 @@ fn feed_line(e: &FeedEvent, m: &Match, me: u32) -> Line<'static> {
     let flag = |t: &Team| paint("⚑", team_color(*t)).bold();
     Line::from(match e {
         FeedEvent::RoundStart => vec![paint("— Бой начался! —", ACCENT).bold()],
-        FeedEvent::Kill { killer: Some(k), victim } => vec![who(k), paint(" ➤ ", RED), who(victim)],
+        FeedEvent::Kill { killer: Some(k), victim } => {
+            // Двум длинным именам с приписками иначе тесно.
+            let tight = k.chars().count() + victim.chars().count() > 27;
+            vec![who(k), paint(if tight { "➤" } else { " ➤ " }, RED), who(victim)]
+        }
         FeedEvent::Kill { killer: None, victim } => vec![paint("зона ➤ ", RED), who(victim)],
         FeedEvent::FlagTaken { by, flag: t } => vec![who(by), paint(" взял ", DIM), flag(t)],
         FeedEvent::FlagDropped { flag: t } => vec![flag(t), paint(" брошен", DIM)],
@@ -849,7 +858,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &App, s: &Snapshot) {
         Phase::Finished(winner) => {
             if app.report.is_none() {
                 let text = match winner {
-                    Winner::Player(n) => format!("Победитель: {}", clean_text(n, MAX_NAME)),
+                    Winner::Player(n) => format!("Победитель: {}", clean_text(n, MAX_TITLE)),
                     _ => "Бой окончен".into(),
                 };
                 banner(f, text, ACCENT);

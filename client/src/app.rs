@@ -1104,7 +1104,7 @@ impl Match {
                 }
             }
             ServerMsg::Roster(mut r) => {
-                r.iter_mut().for_each(|e| e.name = clean_text(&e.name, MAX_NAME));
+                r.iter_mut().for_each(|e| e.name = clean_text(&e.name, MAX_TITLE));
                 self.roster = r;
             }
             ServerMsg::Feed(e) => {
