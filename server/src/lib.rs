@@ -66,8 +66,7 @@ impl Server {
             hub.create_room(room::Setup {
                 name: "Общий бой".into(),
                 mode,
-                fill: cfg.bots,
-                skill: cfg.skill,
+                bots: protocol::Bots::Fill { count: cfg.bots, skill: cfg.skill },
                 source: game::MapSource::Rotation(hub.maps.clone()),
                 permanent: true,
                 rated: true,

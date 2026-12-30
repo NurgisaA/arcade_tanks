@@ -3,7 +3,7 @@
 use crate::app::{App, Chat, Match, Save, Screen};
 use crate::profile::Zoom;
 use crate::world::{self, color, pickup_color, player_color, Rgb, BLUE, RED};
-use crate::{help, points, preview, report};
+use crate::{crew, help, points, preview, report};
 use protocol::*;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -273,7 +273,8 @@ fn lobby(f: &mut Frame, app: &App) {
                     notes.push(paint(text, if team == Team::Solo { TEXT } else { team_color(team) }).bold());
                 }
                 if r.bots > 0 {
-                    notes.push(paint(format!(" боты: {} ", r.skill.title()), DIM));
+                    notes
+                        .push(paint(format!(" боты: {} ", r.skill.map_or("свой состав", Skill::title)), DIM));
                 }
                 if !r.rated {
                     notes.push(paint(" карта игрока, без рейтинга ", PINK));
@@ -334,28 +335,42 @@ fn lobby(f: &mut Frame, app: &App) {
         let option = &maps[c.map.min(maps.len() - 1)];
         let map = option.title.as_str();
         // Высота постоянная, чтобы окно не прыгало при перелистывании карт.
-        let area = centered(f.area(), 58, 11 + f.area().height.saturating_sub(14).min(18));
+        let area = centered(f.area(), 58, 12 + f.area().height.saturating_sub(15).min(18));
         f.render_widget(Clear, area);
         let fill = if c.fill == 0 {
             "без ботов".into()
         } else {
             format!("до {} участников", c.fill)
         };
+        let mode = Mode::ALL[c.mode];
+        let (crew, fill, level) = if c.own {
+            let list = format!("свой: {}", crew::summary(&app.profile.crew, mode));
+            (list, "по составу".into(), "по составу")
+        } else {
+            ("авто".to_string(), fill, app.profile.skill.title())
+        };
         let arrows = |s: &str, on: bool| if on { format!("◀ {s} ▶") } else { s.to_string() };
+        let own = |s: &str, on: bool| if c.own { s.to_string() } else { arrows(s, on) };
+        let hint = if c.field == 2 {
+            "Пробел — выбрать ботов, Enter — создать"
+        } else {
+            "Enter — создать, Esc — отмена"
+        };
         let lines = vec![
             Line::default(),
             field("Имя", &c.name, c.field == 0),
             field("Режим", &arrows(Mode::ALL[c.mode].title(), c.field == 1), c.field == 1),
-            field("Боты", &arrows(&fill, c.field == 2), c.field == 2),
-            field("Уровень", &arrows(app.profile.skill.title(), c.field == 3), c.field == 3),
-            field("Карта", &arrows(map, c.field == 4), c.field == 4),
+            field("Состав", &arrows(&crew, c.field == 2), c.field == 2),
+            field("Боты", &own(&fill, c.field == 3), c.field == 3),
+            field("Уровень", &own(level, c.field == 4), c.field == 4),
+            field("Карта", &arrows(map, c.field == 5), c.field == 5),
             if Mode::ALL[c.mode].has_teams() {
-                field("Команда", &arrows(team_choice(app.profile.team), c.field == 5), c.field == 5)
+                field("Команда", &arrows(team_choice(app.profile.team), c.field == 6), c.field == 6)
             } else {
-                field("Команда", "каждый за себя", c.field == 5)
+                field("Команда", "каждый за себя", c.field == 6)
             },
             Line::default(),
-            Line::from(paint("Enter — создать, Esc — отмена", DIM)).centered(),
+            Line::from(paint(hint, DIM)).centered(),
         ];
         let used = lines.len() as u16;
         let block = panel("Новая комната", GREEN);
@@ -371,6 +386,9 @@ fn lobby(f: &mut Frame, app: &App) {
                 };
                 f.render_widget(Paragraph::new(paint(text, DIM)).centered(), picture);
             }
+        }
+        if let Some(e) = &c.editor {
+            e.draw(f, &app.profile.crew, mode);
         }
     }
 }

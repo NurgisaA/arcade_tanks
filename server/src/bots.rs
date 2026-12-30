@@ -214,10 +214,14 @@ fn distance(a: Point, b: Point) -> i32 {
 }
 
 impl Game {
-    /// Свободное имя вместе с его характером.
-    pub(super) fn pick_bot(&mut self) -> (&'static str, Persona) {
+    /// Свободное имя вместе с характером, по возможности — любящим этот класс.
+    pub(super) fn pick_bot(&mut self, class: Option<Class>) -> (&'static str, Persona) {
         let taken = |name: &str| self.tanks.iter().any(|t| t.bot.is_some() && t.name == name);
-        let free: Vec<_> = ROSTER.into_iter().filter(|(name, _)| !taken(name)).collect();
+        let mut free: Vec<_> = ROSTER.into_iter().filter(|(name, _)| !taken(name)).collect();
+        let suits = |p: &Persona| class.is_none_or(|c| p.class(self.mode) == c);
+        if free.iter().any(|(_, p)| suits(p)) {
+            free.retain(|(_, p)| suits(p));
+        }
         free.choose(&mut self.rng).copied().unwrap_or(("Бот", Persona::Neutral))
     }
 

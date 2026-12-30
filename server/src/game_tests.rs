@@ -1635,3 +1635,28 @@ fn guns_recover_in_a_pause() {
     assert_eq!(after(Class::Medium, 2, s.rest + s.refill), (s.burst, false), "обойма меняется целиком");
     assert_eq!(after(Class::Medium, s.burst, s.refill - 1), (0, true));
 }
+
+#[test]
+fn an_ordered_crew_stays_as_it_is() {
+    let bot = |team| BotSpec { team, skill: Skill::Easy, class: Some(Class::Sniper) };
+    let crew = [vec![bot(Team::Red); 5], vec![bot(Team::Blue); 1]].concat();
+    for mode in Mode::ALL {
+        let mut g = Game::new(mode, 0, MapSource::Random(Size::Medium), 3).with_crew(&crew);
+        for id in 1..=2 {
+            g.join(id, format!("p{id}"), Class::Medium, Team::Solo);
+        }
+        (0..90 * SEC).for_each(|_| g.step());
+        g.leave(1);
+        assert_eq!((g.bots(), g.tanks.len()), (6, 7), "{mode:?}");
+        assert!(g.tanks.iter().filter(|t| t.bot.is_some()).all(|t| t.class == Class::Sniper));
+        if mode.has_teams() {
+            assert_eq!(g.team(2), Team::Blue, "к тем, кого меньше");
+            g.join(3, "p3".into(), Class::Medium, Team::Red);
+            assert_eq!(g.team(3), Team::Red, "но можно и к большинству");
+        }
+    }
+    // Сервер не верит размеру списка.
+    let g =
+        Game::new(Mode::Ffa, 0, MapSource::Random(Size::Medium), 3).with_crew(&vec![bot(Team::Solo); 500]);
+    assert_eq!(g.bots(), MAX_FILL as usize);
+}

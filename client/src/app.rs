@@ -1,6 +1,7 @@
 //! Состояние клиента. Здесь нет игровой логики: только то, что прислал сервер.
 
 use crate::controls::{latin, Controls};
+use crate::crew::{self, Editor};
 use crate::demo::{Download, Player};
 use crate::fog::Fog;
 use crate::gfx::Gfx;
@@ -73,6 +74,9 @@ pub struct NewRoom {
     pub name: String,
     pub mode: usize,
     pub fill: u8,
+    /// Боты по списку из профиля, а не «сколько не хватает».
+    pub own: bool,
+    pub editor: Option<Editor>,
     /// Номер в списке `App::map_choices`.
     pub map: usize,
     /// Карты с этого компьютера.
@@ -862,6 +866,8 @@ impl App {
             name: format!("Бой {}", self.name),
             mode: 0,
             fill: 8,
+            own: false,
+            editor: None,
             map: Size::default_for(Mode::ALL[0]) as usize,
             local,
         });
@@ -934,15 +940,22 @@ impl App {
         let mut maps = self.map_choices(c);
         let Some(c) = &mut self.lobby.create else { return };
         c.map = c.map.min(maps.len() - 1);
+        if let Some(e) = &mut c.editor {
+            if !e.key(&mut self.profile.crew, Mode::ALL[c.mode], code) {
+                c.editor = None;
+            }
+            return;
+        }
         let modes = Mode::ALL.len();
         match (code, c.field) {
             (KeyCode::Esc, _) => self.lobby.create = None,
-            (KeyCode::Up | KeyCode::BackTab, _) => c.field = (c.field + 5) % 6,
-            (KeyCode::Down | KeyCode::Tab, _) => c.field = (c.field + 1) % 6,
+            (KeyCode::Up | KeyCode::BackTab, _) => c.field = (c.field + 6) % 7,
+            (KeyCode::Down | KeyCode::Tab, _) => c.field = (c.field + 1) % 7,
             (KeyCode::Enter, _) => {
                 let map = maps.swap_remove(c.map).choice;
                 let (name, mode) = (c.name.clone(), Mode::ALL[c.mode]);
-                let msg = ClientMsg::CreateRoom { name, mode, fill: c.fill, skill: self.profile.skill, map };
+                let bots = crew::bots(&self.profile, c.own, c.fill);
+                let msg = ClientMsg::CreateRoom { name, mode, bots, map };
                 self.send(msg);
             }
             (k @ (KeyCode::Left | KeyCode::Right), 1) => {
@@ -950,16 +963,27 @@ impl App {
                 // Список карт зависит от режима, выбор начинаем заново.
                 c.map = Size::default_for(Mode::ALL[c.mode]) as usize;
             }
-            (k @ (KeyCode::Left | KeyCode::Right), 3) => {
+            (KeyCode::Left | KeyCode::Right | KeyCode::Char(' '), 2) => {
+                // Пробел открывает список и тогда, когда он уже выбран.
+                c.own = !c.own || code == KeyCode::Char(' ');
+                if c.own {
+                    c.editor = Some(Editor::default());
+                    if self.profile.crew.is_empty() {
+                        self.profile.crew = crew::usual(self.profile.skill);
+                    }
+                }
+            }
+            (KeyCode::Left | KeyCode::Right, 3 | 4) if c.own => {}
+            (k @ (KeyCode::Left | KeyCode::Right), 4) => {
                 let all = Skill::ALL.len();
                 let step = if k == KeyCode::Left { all - 1 } else { 1 };
                 self.profile.skill = Skill::ALL[(self.profile.skill as usize + step) % all];
             }
-            (KeyCode::Left | KeyCode::Right, 5) if Mode::ALL[c.mode].has_teams() => self.cycle_team(code),
-            (KeyCode::Left, 4) => c.map = (c.map + maps.len() - 1) % maps.len(),
-            (KeyCode::Right, 4) => c.map = (c.map + 1) % maps.len(),
-            (KeyCode::Left, 2) => c.fill = c.fill.saturating_sub(1),
-            (KeyCode::Right, 2) => c.fill = (c.fill + 1).min(MAX_FILL),
+            (KeyCode::Left | KeyCode::Right, 6) if Mode::ALL[c.mode].has_teams() => self.cycle_team(code),
+            (KeyCode::Left, 5) => c.map = (c.map + maps.len() - 1) % maps.len(),
+            (KeyCode::Right, 5) => c.map = (c.map + 1) % maps.len(),
+            (KeyCode::Left, 3) => c.fill = c.fill.saturating_sub(1),
+            (KeyCode::Right, 3) => c.fill = (c.fill + 1).min(MAX_FILL),
             (code, 0) => edit(&mut c.name, code, MAX_ROOM_NAME),
             _ => {}
         }

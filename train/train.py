@@ -16,7 +16,7 @@ DEV = "cuda" if torch.cuda.is_available() else "cpu"
 G = {n: k for k, n in enumerate(GAINS)}
 
 # Награды. Главное — исход; мелочи только подсказывают дорогу к нему.
-BASE = dict(kill=1.0, death=-1.0, dealt=0.15, taken=-0.12, pickup=0.05, shot=-0.002)
+BASE = dict(kill=1.0, death=-1.0, dealt=0.15, taken=-0.12, pickup=0.05, shot=-0.01)
 REWARDS = {
     "duel": BASE,
     "team": dict(BASE, score=0.3, lost=-0.3, win=1.0, loss=-1.0),

@@ -66,6 +66,8 @@ struct Room {
     game: Game,
     map: Arc<Mutex<Arc<MapData>>>,
     rated: bool,
+    /// Мест для людей.
+    seats: usize,
     peers: BTreeMap<u32, Peer>,
     /// Места пропавших: имя и сколько тактов ещё ждать.
     held: BTreeMap<u32, (String, u32)>,
@@ -83,8 +85,7 @@ struct Room {
 pub struct Setup {
     pub name: String,
     pub mode: Mode,
-    pub fill: u8,
-    pub skill: Skill,
+    pub bots: Bots,
     pub source: MapSource,
     pub permanent: bool,
     /// Бои на картах игроков не идут в рейтинг: на них легко подстроить победу.
@@ -92,9 +93,17 @@ pub struct Setup {
 }
 
 pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
-    let Setup { name, mode, fill, skill, source, permanent, rated } = setup;
+    let Setup { name, mode, bots, source, permanent, rated } = setup;
     let (tx, mut rx) = mpsc::channel(1024);
-    let game = Game::new(mode, fill, source, rand::random()).with_skill(skill);
+    let seed = rand::random();
+    let (game, skill) = match &bots {
+        Bots::Fill { count, skill } => {
+            (Game::new(mode, *count, source, seed).with_skill(*skill), Some(*skill))
+        }
+        Bots::Exact(crew) => (Game::new(mode, 0, source, seed).with_crew(crew), None),
+    };
+    // Заказанные боты места не уступают.
+    let seats = if skill.is_none() { MAX_HUMANS - game.bots() } else { MAX_HUMANS };
     let map = game.map.data();
     let info = Arc::new(Mutex::new(RoomInfo {
         id,
@@ -103,7 +112,7 @@ pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
         humans: 0,
         bots: game.bots() as u8,
         skill,
-        max: MAX_HUMANS as u8,
+        max: seats as u8,
         playing: false,
         map: map.name.clone(),
         size: (map.w, map.h),
@@ -118,6 +127,7 @@ pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
         name,
         game,
         rated,
+        seats,
         peers: BTreeMap::new(),
         held: BTreeMap::new(),
         acks: BTreeMap::new(),
@@ -184,7 +194,7 @@ impl Room {
                 let same = |name: &str| key(name) == key(&peer.name);
                 let seat = (self.held.iter().find(|(_, h)| same(&h.0)).map(|(id, _)| *id))
                     .or_else(|| self.peers.values().find(|p| same(&p.name)).map(|p| p.id));
-                let full = seat.is_none() && self.peers.len() + self.held.len() >= MAX_HUMANS;
+                let full = seat.is_none() && self.peers.len() + self.held.len() >= self.seats;
                 if reply.send(if full { Err("Комната заполнена".into()) } else { Ok(()) }).is_err() || full
                 {
                     return;

@@ -1,5 +1,6 @@
 mod app;
 mod controls;
+mod crew;
 mod demo;
 mod fog;
 mod gfx;

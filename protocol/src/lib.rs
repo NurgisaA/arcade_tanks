@@ -377,6 +377,25 @@ impl std::str::FromStr for Skill {
     }
 }
 
+/// Бот, которого заказали в комнату.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct BotSpec {
+    /// В режимах без команд не важна.
+    pub team: Team,
+    pub skill: Skill,
+    /// `None` — любой, по характеру бота.
+    pub class: Option<Class>,
+}
+
+/// Какие боты будут в новой комнате.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub enum Bots {
+    /// Дополнять до `count` участников; людям боты уступают место.
+    Fill { count: u8, skill: Skill },
+    /// Ровно эти, сколько бы ни пришло людей. Не больше `MAX_FILL`.
+    Exact(Vec<BotSpec>),
+}
+
 /// Метка для своей команды.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TeamCall {
@@ -418,9 +437,7 @@ pub enum ClientMsg {
     CreateRoom {
         name: String,
         mode: Mode,
-        /// До скольких участников дополнять комнату ботами.
-        fill: u8,
-        skill: Skill,
+        bots: Bots,
         map: MapChoice,
     },
     ListMaps,
@@ -460,7 +477,8 @@ pub struct RoomInfo {
     pub mode: Mode,
     pub humans: u8,
     pub bots: u8,
-    pub skill: Skill,
+    /// `None` — состав разный.
+    pub skill: Option<Skill>,
     pub max: u8,
     pub playing: bool,
     pub map: String,

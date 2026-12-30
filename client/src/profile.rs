@@ -37,6 +37,8 @@ pub struct Profile {
     /// За какую команду заходить; `Solo` — за любую.
     pub team: protocol::Team,
     pub zoom: Zoom,
+    /// Свой состав ботов для новых комнат.
+    pub crew: Vec<protocol::BotSpec>,
     pub minimap: bool,
     pub tips_off: bool,
     /// Прочитанные подсказки.
@@ -58,6 +60,7 @@ impl Default for Profile {
             class: Default::default(),
             team: Default::default(),
             zoom: Zoom::default(),
+            crew: vec![],
             minimap: true,
             tips_off: false,
             tips_seen: BTreeSet::new(),

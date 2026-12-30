@@ -280,7 +280,7 @@ impl Session {
                 let (top, you) = self.hub.store.leaderboard(&self.peer.name);
                 self.peer.send(&ServerMsg::Leaderboard { top, you });
             }
-            ClientMsg::CreateRoom { name, mode, fill, skill, map } => {
+            ClientMsg::CreateRoom { name, mode, bots, map } => {
                 if !self.create.allow() {
                     return self.notice("Не так часто: подождите несколько секунд");
                 }
@@ -290,8 +290,7 @@ impl Session {
                 }
                 let rated = !matches!(map, MapChoice::Custom(_));
                 let room = self.hub.map_source(map, mode).and_then(|source| {
-                    let fill = fill.min(MAX_FILL);
-                    self.hub.create_room(Setup { name, mode, fill, skill, source, permanent: false, rated })
+                    self.hub.create_room(Setup { name, mode, bots, source, permanent: false, rated })
                 });
                 match room {
                     Ok(room) => self.join(room).await,

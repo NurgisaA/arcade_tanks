@@ -245,8 +245,12 @@ fn custom_maps_are_checked_and_played() {
 
     let (w, h) = (20u16, 14u16);
     let good = MapData { name: "Моя".into(), w, h, tiles: vec![Tile::Floor; 280], ..Default::default() };
-    let create =
-        |mode, map| ClientMsg::CreateRoom { name: "x".into(), mode, fill: 0, skill: Skill::Hard, map };
+    let create = |mode, map| ClientMsg::CreateRoom {
+        name: "x".into(),
+        mode,
+        bots: Bots::Fill { count: 0, skill: Skill::Hard },
+        map,
+    };
     let bad = [
         create(Mode::Ffa, MapChoice::Custom(MapData { w: 60000, ..good.clone() })),
         create(Mode::Ctf, MapChoice::Custom(good.clone())),
@@ -267,7 +271,7 @@ fn custom_maps_are_checked_and_played() {
     assert_eq!((got.name, got.w, got.h, got.tiles), (good.name, w, h, good.tiles));
     c.send(ClientMsg::ListRooms);
     let rooms = c.until(|m| if let ServerMsg::Rooms(r) = m { Some(r) } else { None });
-    assert!(rooms.iter().any(|r| r.map == "Моя" && !r.rated && r.skill == Skill::Hard));
+    assert!(rooms.iter().any(|r| r.map == "Моя" && !r.rated && r.skill == Some(Skill::Hard)));
 
     // Превью: карта комнаты и карта сервера, без входа в игру.
     let room = rooms.iter().find(|r| r.map == "Моя").unwrap().id;
@@ -312,8 +316,7 @@ fn largest_map_fits_the_frame() {
     let msg = ClientMsg::CreateRoom {
         name: "щ".repeat(MAX_ROOM_NAME),
         mode: Mode::Ctf,
-        fill: 9,
-        skill: Skill::Normal,
+        bots: Bots::Fill { count: 9, skill: Skill::Normal },
         map: MapChoice::Custom(map),
     };
     assert!(encode(&msg).unwrap().len() - 2 <= MAX_CLIENT_FRAME);
@@ -338,8 +341,7 @@ fn blocks_are_built_by_the_server() {
     a.send(ClientMsg::CreateRoom {
         name: "Стройка".into(),
         mode: Mode::Ffa,
-        fill: 0,
-        skill: Skill::Normal,
+        bots: Bots::Fill { count: 0, skill: Skill::Normal },
         map: MapChoice::Custom(map),
     });
     a.until(|m| matches!(m, ServerMsg::Map(_)).then_some(()));
@@ -531,4 +533,31 @@ fn search_finds_a_server_on_any_port() {
         }
     }
     panic!("сервер не нашёлся");
+}
+
+/// Заказанный состав ботов: ровно он, и с приходом игрока не меняется.
+#[test]
+fn a_room_gets_exactly_the_ordered_bots() {
+    let addr = start("crew");
+    let mut a = Client::login(addr, "boss");
+    a.send(ClientMsg::SetTeam(Team::Red));
+    let bot = |team, skill, class| BotSpec { team, skill, class };
+    let crew = vec![
+        bot(Team::Red, Skill::Neuro, Some(Class::Sniper)),
+        bot(Team::Red, Skill::Easy, Some(Class::Assault)),
+        bot(Team::Red, Skill::Hard, None),
+        bot(Team::Blue, Skill::Neuro, Some(Class::Medium)),
+    ];
+    let map = MapChoice::Random(Size::Small);
+    a.send(ClientMsg::CreateRoom { name: "x".into(), mode: Mode::Ctf, bots: Bots::Exact(crew), map });
+    let list = a.until(|m| match m {
+        ServerMsg::Roster(r) if r.iter().any(|e| !e.bot) => Some(r.clone()),
+        _ => None,
+    });
+    let count = |team, tag: &str| list.iter().filter(|e| e.team == team && e.name.starts_with(tag)).count();
+    assert_eq!((list.len(), count(Team::Red, "[AI]"), count(Team::Red, "[BOT]")), (5, 1, 2));
+    assert_eq!((count(Team::Blue, "[AI]"), count(Team::Red, "boss")), (1, 1));
+    assert!(list
+        .iter()
+        .any(|e| e.name.starts_with("[AI]") && e.class == Class::Sniper && e.team == Team::Red));
 }

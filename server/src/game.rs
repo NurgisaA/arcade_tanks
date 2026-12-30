@@ -267,6 +267,8 @@ pub struct Game {
     source: MapSource,
     fill: usize,
     skill: Skill,
+    /// Боты заказаны поимённо: их число не меняется.
+    crew: bool,
     rng: StdRng,
     tick: u32,
     phase: Phase,
@@ -301,6 +303,7 @@ impl Game {
             source,
             fill: fill.min(MAX_FILL) as usize,
             skill: Skill::Normal,
+            crew: false,
             rng: StdRng::seed_from_u64(seed),
             tick: 0,
             phase: Phase::Waiting,
@@ -326,6 +329,22 @@ impl Game {
         g.new_map();
         g.balance_bots();
         g
+    }
+
+    /// Ровно эти боты вместо обычных.
+    pub fn with_crew(mut self, crew: &[BotSpec]) -> Self {
+        (self.crew, self.fill) = (true, 0);
+        let old: Vec<u32> = self.tanks.iter().filter(|t| t.bot.is_some()).map(|t| t.id).collect();
+        old.into_iter().for_each(|id| self.remove_tank(id));
+        for spec in crew.iter().take(MAX_FILL as usize) {
+            let team = match spec.team {
+                _ if !self.mode.has_teams() => Team::Solo,
+                Team::Solo => self.pick_team(true),
+                team => team,
+            };
+            self.add_bot(team, spec.skill, spec.class);
+        }
+        self
     }
 
     pub fn with_skill(mut self, skill: Skill) -> Self {
@@ -438,7 +457,8 @@ impl Game {
         let load = |team| {
             let all = self.tanks.iter().filter(|t| t.team == team);
             let humans = all.clone().filter(|t| t.bot.is_none()).count();
-            (if for_bot { 0 } else { humans }, all.count())
+            // Заказанные боты никуда не денутся, поэтому считаем и их.
+            (if for_bot || self.crew { 0 } else { humans }, all.count())
         };
         if load(Team::Red) <= load(Team::Blue) {
             Team::Red
@@ -450,6 +470,9 @@ impl Game {
     /// Можно ли сесть в команду по желанию: силы должны уравнять боты, а без
     /// них — разница не больше одного человека.
     fn has_place(&self, team: Team) -> bool {
+        if self.crew {
+            return true; // такой расклад и заказывали
+        }
         let humans =
             |own: bool| self.tanks.iter().filter(|t| t.bot.is_none() && (t.team == team) == own).count();
         humans(true) < (self.fill / 2).max(humans(false) + 1)
@@ -512,19 +535,26 @@ impl Game {
         self.roster_dirty = true;
     }
 
+    fn add_bot(&mut self, team: Team, skill: Skill, class: Option<Class>) {
+        let id = self.next_bot;
+        self.next_bot = id.checked_add(1).unwrap_or(BOT_ID);
+        let (name, persona) = self.pick_bot(class);
+        let brain = BotBrain::new(persona, skill);
+        let class = class.unwrap_or_else(|| persona.class(self.mode));
+        self.add_tank(id, name.to_string(), team, class, Some(brain));
+    }
+
     fn balance_bots(&mut self) {
+        if self.crew {
+            return;
+        }
         if self.mode == Mode::Royale && self.is_playing() {
             return; // состав королевской битвы фиксируется на старте
         }
         let humans = self.tanks.len() - self.bots();
         let want = self.fill.saturating_sub(humans);
         while self.bots() < want {
-            let id = self.next_bot;
-            self.next_bot = id.checked_add(1).unwrap_or(BOT_ID);
-            let (name, persona) = self.pick_bot();
-            let team = self.pick_team(true);
-            let brain = BotBrain::new(persona, self.skill);
-            self.add_tank(id, name.to_string(), team, persona.class(self.mode), Some(brain));
+            self.add_bot(self.pick_team(true), self.skill, None);
         }
         while self.bots() > want {
             let count = |team| self.tanks.iter().filter(|t| t.team == team).count();
