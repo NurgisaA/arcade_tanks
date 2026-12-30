@@ -712,6 +712,7 @@ fn sidebar(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
         hearts.push(paint(format!(" +{s}с"), DIM));
     }
     let mut class = vec![paint(format!(" {}", y.class.title()), TEXT).bold()];
+    class.extend(gun(y));
     if y.next_class != y.class {
         class.push(paint(format!(" → {}", y.next_class.title()), DIM));
     }
@@ -787,6 +788,29 @@ fn sidebar(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
     let skip = m.feed.len().saturating_sub(keep);
     let lines: Vec<Line> = m.feed.iter().skip(skip).map(|e| feed_line(e, m, app.me)).collect();
     f.render_widget(Paragraph::new(lines).block(panel("События", CYAN)), feed);
+}
+
+/// Штурмовику — шкала нагрева, среднему — обойма.
+fn gun(y: &You) -> Vec<Span<'static>> {
+    let (all, left) = (y.class.stats().burst as usize, y.gun.left as usize);
+    let left = left.min(all);
+    if !y.alive || all < 2 {
+        return vec![];
+    }
+    let mut bar = vec![Span::from(" ")];
+    if y.class == Class::Assault {
+        let hot = all - left;
+        let col = if y.gun.wait > 0 { RED } else { [255, 170 - 20 * hot.min(6) as u8, 60] };
+        bar.push(paint("▰".repeat(hot), col).bold());
+        bar.push(paint("▱".repeat(left), DIM));
+    } else {
+        bar.push(paint("▮".repeat(left), ACCENT).bold());
+        bar.push(paint("▯".repeat(all - left), DIM));
+    }
+    if y.gun.wait > 0 {
+        bar.push(paint(format!(" {}.{}с", y.gun.wait / 10, y.gun.wait % 10), RED).bold());
+    }
+    bar
 }
 
 fn feed_line(e: &FeedEvent, m: &Match, me: u32) -> Line<'static> {

@@ -232,6 +232,7 @@ mod tests {
             acc: 0,
             blocks: 2,
             refill_s: None,
+            gun: GunView::default(),
             site: None,
             cam_x: 0,
             cam_y: 0,

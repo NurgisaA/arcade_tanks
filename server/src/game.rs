@@ -22,6 +22,8 @@ mod fort;
 use fort::Kit;
 #[path = "calls.rs"]
 mod calls;
+#[path = "gun.rs"]
+mod gun;
 use calls::Call;
 #[cfg(feature = "gym")]
 #[path = "gym.rs"]
@@ -154,6 +156,7 @@ struct Tank {
     /// Сколько тактов осталось каждому усилению (индекс — `PickupKind`).
     effects: [u32; PickupKind::ALL.len()],
     cooldown: u32,
+    gun: gun::Gun,
     protection: u32,
     reveal: u32,
     respawn: u32,
@@ -475,6 +478,7 @@ impl Game {
             shield: false,
             effects: Default::default(),
             cooldown: 0,
+            gun: gun::Gun::new(class),
             protection: 0,
             reveal: 0,
             respawn: 0,
@@ -762,6 +766,7 @@ impl Game {
         (t.turn, t.trigger) = (None, false);
         t.effects = Default::default();
         (t.cooldown, t.reveal, t.respawn) = (0, 0, 0);
+        t.gun = gun::Gun::new(t.class);
         t.protection = PROTECTION;
         self.roster_dirty = true;
     }
@@ -789,6 +794,8 @@ impl Game {
         for c in timers.into_iter().chain(&mut t.effects) {
             *c = c.saturating_sub(1);
         }
+        let rapid = t.has(PickupKind::Rapid);
+        t.gun.tick(t.class, rapid);
         if self.build_tick(i) {
             return;
         }
@@ -808,8 +815,9 @@ impl Game {
 
         let t = &mut self.tanks[i];
         let trigger = std::mem::take(&mut t.trigger);
-        if (t.fire || trigger) && t.cooldown == 0 {
-            t.cooldown = if t.has(PickupKind::Rapid) { stats.cooldown / 2 } else { stats.cooldown };
+        if (t.fire || trigger) && t.ready_in() == 0 {
+            t.cooldown = if rapid { stats.cooldown / 2 } else { stats.cooldown };
+            t.gun.shoot();
             t.protection = 0; // стрелять под неуязвимостью нельзя
             t.reveal = REVEAL;
             t.tally.shots += 1;
@@ -1181,6 +1189,7 @@ impl Game {
                     .collect(),
                 respawn_s: (!me.alive && me.respawn > 0).then(|| secs(me.respawn)),
                 acc: me.acc,
+                gun: GunView { left: me.gun.left, wait: (me.gun.wait(me.class) * 10).div_ceil(SEC) as u8 },
                 blocks: me.kit.blocks,
                 refill_s: me.kit.refill_s(self.mode),
                 site: me.kit.progress().map(|((x, y), done)| ((x as u16, y as u16), done)),

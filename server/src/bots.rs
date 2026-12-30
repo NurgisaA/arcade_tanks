@@ -301,7 +301,7 @@ impl Game {
             (brain.stuck, brain.goal) = (0, None);
             brain.wiggle = self.rng.gen_range(5..15);
             brain.want = Some(Dir::ALL[self.rng.gen_range(0..4)]);
-            return (brain.want, true);
+            return (brain.want, self.tanks[i].has_spare_shots());
         }
 
         let here = tile_of(center);
@@ -335,12 +335,12 @@ impl Game {
         let (dx, dy) = d.delta();
         let ahead = self.map.tile(here.0 + dx, here.1 + dy);
         let brick = matches!(ahead, Tile::Brick | Tile::CrackedBrick);
-        (Some(d), fire || (brick && self.tanks[i].dir == d))
+        (Some(d), fire || (brick && self.tanks[i].dir == d && self.tanks[i].has_spare_shots()))
     }
 
     /// Куда отъехать от летящего снаряда. Пока пушка готова, выгоднее ответить.
     pub(super) fn bot_dodge(&self, me: &Tank, notice: i32) -> Option<Dir> {
-        if notice == 0 || me.cooldown <= 3 || me.shield || me.protection > 0 {
+        if notice == 0 || me.ready_in() <= 3 || me.shield || me.protection > 0 {
             return None;
         }
         let (cx, cy) = me.center();

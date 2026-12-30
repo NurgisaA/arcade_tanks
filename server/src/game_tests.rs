@@ -52,8 +52,9 @@ fn flooding_input_gives_no_extra_speed_or_shots() {
     }
     assert_eq!(tank(&honest, 1).x, tank(&cheat, 1).x);
     assert_eq!(tank(&honest, 1).x, 10 + 60 * Class::Medium.stats().speed / 100);
-    let expected = 60usize.div_ceil(Class::Medium.stats().cooldown as usize);
-    assert_eq!((a, b), (expected, expected));
+    // За две секунды — ровно обойма, сколько ни жми.
+    let burst = Class::Medium.stats().burst as usize;
+    assert_eq!((a, b), (burst, burst));
 }
 
 #[test]
@@ -1576,4 +1577,61 @@ fn bots_are_marked_and_players_cannot_fake_it() {
     let g = g.with_skill(Skill::Neuro);
     assert_eq!((marked(&g, "[BOT] "), marked(&g, "[AI] ")), (0, 3));
     assert_eq!(g.name(1), "Аня");
+}
+
+/// Такты выстрелов, если держать огонь; `rapid` — с ускоренной стрельбой.
+fn salvo(class: Class, ticks: u32, rapid: bool) -> Vec<u32> {
+    let mut g = duel(Mode::Ffa);
+    place(&mut g, 1, 10, 10, Dir::Right);
+    place(&mut g, 2, 10, 100, Dir::Right);
+    let i = g.index_of(1).unwrap();
+    (g.tanks[i].class, g.tanks[i].gun) = (class, gun::Gun::new(class));
+    g.input(1, None, true);
+    let mut shots = vec![];
+    for k in 0..ticks {
+        g.tanks[i].effects[PickupKind::Rapid as usize] = if rapid { 99 } else { 0 };
+        let before = g.tanks[i].tally.shots;
+        g.step();
+        if g.tanks[i].tally.shots > before {
+            shots.push(k);
+        }
+    }
+    shots
+}
+
+#[test]
+fn guns_fire_in_bursts() {
+    for class in Class::ALL {
+        let s = class.stats();
+        let shots = salvo(class, 400, false);
+        let gap = |k: usize| shots[k + 1] - shots[k];
+        let burst = s.burst as usize;
+        for k in 0..2 * burst {
+            // Внутри очереди — темп стрельбы, после неё — полное восстановление.
+            let pause = if class == Class::Assault { s.rest + s.refill } else { s.refill };
+            let expected = if (k + 1) % burst == 0 { pause } else { s.cooldown };
+            assert_eq!(gap(k), expected, "{class:?}, выстрел {k}: {shots:?}");
+        }
+        assert!(salvo(class, 400, true).len() * 10 >= shots.len() * 17, "{class:?}: ускорение вдвое");
+    }
+}
+
+#[test]
+fn guns_recover_in_a_pause() {
+    let after = |class: Class, shots: u8, ticks: u32| {
+        let mut gun = gun::Gun::new(class);
+        (0..shots).for_each(|_| gun.shoot());
+        (0..ticks).for_each(|_| gun.tick(class, false));
+        (gun.left, gun.jam)
+    };
+    let s = Class::Assault.stats();
+    let step = s.refill / s.burst as u32;
+    assert_eq!(after(Class::Assault, 3, s.rest), (s.burst - 3, false), "сразу не остывает");
+    assert_eq!(after(Class::Assault, 3, s.rest + step), (s.burst - 2, false), "остывает понемногу");
+    assert_eq!(after(Class::Assault, s.burst, s.rest + 2 * step), (2, true), "перегретая молчит до конца");
+    assert_eq!(after(Class::Assault, s.burst, s.rest + s.refill), (s.burst, false));
+    let s = Class::Medium.stats();
+    assert_eq!(after(Class::Medium, 2, s.rest + s.refill - 1), (s.burst - 2, false));
+    assert_eq!(after(Class::Medium, 2, s.rest + s.refill), (s.burst, false), "обойма меняется целиком");
+    assert_eq!(after(Class::Medium, s.burst, s.refill - 1), (0, true));
 }

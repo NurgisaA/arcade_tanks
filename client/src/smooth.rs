@@ -384,6 +384,7 @@ mod tests {
                 acc: self.body.acc,
                 blocks: 2,
                 refill_s: None,
+                gun: GunView::default(),
                 site: None,
                 cam_x: self.body.x as i16 + 2,
                 cam_y: self.body.y as i16 + 2,

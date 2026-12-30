@@ -84,15 +84,24 @@ fn cards(f: &mut Frame, area: Rect, cols: u16, list: Vec<Card>, tick: u32) -> u1
     rows * h
 }
 
+fn gun_about(c: Class) -> String {
+    let (s, secs) = (c.stats(), |t: u32| t as f32 / TICK_RATE as f32);
+    match c {
+        Class::Assault => format!("{} выстрелов до перегрева, остывает в паузах", s.burst),
+        Class::Medium => format!("Обойма {}, перезарядка {:.1} с", s.burst, secs(s.refill)),
+        Class::Sniper => format!("Выстрел раз в {:.1} с", secs(s.cooldown)),
+    }
+}
+
 fn tanks(f: &mut Frame, area: Rect, tick: u32) -> u16 {
     let cells = |px: i32| (px + TILE / 2) / TILE;
     let card = |c: Class| {
         let s = c.stats();
         let text = format!(
-            "HP {}, урон {}, выстрел раз в {:.1} с. Дальность {}, обзор {} клеток",
+            "HP {}, урон {}. {}. Дальность {}, обзор {} клеток",
             s.hp,
             s.damage,
-            s.cooldown as f32 / TICK_RATE as f32,
+            gun_about(c),
             cells(s.range),
             cells(s.view)
         );

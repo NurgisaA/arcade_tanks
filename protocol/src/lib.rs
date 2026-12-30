@@ -14,7 +14,7 @@ pub mod motion;
 pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 13;
+pub const VERSION: u16 = 14;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -182,6 +182,12 @@ pub struct ClassStats {
     pub speed: i32,
     /// Тактов между выстрелами.
     pub cooldown: u32,
+    /// Выстрелов подряд до перегрева или смены обоймы.
+    pub burst: u8,
+    /// Тактов без стрельбы, после которых пушка начинает восстанавливаться.
+    pub rest: u32,
+    /// Тактов на полное восстановление после этого.
+    pub refill: u32,
     pub damage: u8,
     /// Дальность снаряда в пикселях.
     pub range: i32,
@@ -197,15 +203,42 @@ impl Class {
 
     pub const fn stats(self) -> ClassStats {
         match self {
-            Class::Assault => {
-                ClassStats { hp: 4, speed: 65, cooldown: 10, damage: 1, range: 24, bullet_speed: 3, view: 56 }
-            }
-            Class::Medium => {
-                ClassStats { hp: 4, speed: 62, cooldown: 13, damage: 1, range: 46, bullet_speed: 2, view: 70 }
-            }
-            Class::Sniper => {
-                ClassStats { hp: 3, speed: 57, cooldown: 37, damage: 2, range: 90, bullet_speed: 4, view: 96 }
-            }
+            Class::Assault => ClassStats {
+                hp: 4,
+                speed: 65,
+                cooldown: 8,
+                burst: 6,
+                rest: 12,
+                refill: 42,
+                damage: 1,
+                range: 24,
+                bullet_speed: 3,
+                view: 56,
+            },
+            Class::Medium => ClassStats {
+                hp: 4,
+                speed: 62,
+                cooldown: 11,
+                burst: 5,
+                rest: 30,
+                refill: 45,
+                damage: 1,
+                range: 46,
+                bullet_speed: 2,
+                view: 70,
+            },
+            Class::Sniper => ClassStats {
+                hp: 3,
+                speed: 57,
+                cooldown: 37,
+                burst: 1,
+                rest: 0,
+                refill: 37,
+                damage: 2,
+                range: 90,
+                bullet_speed: 4,
+                view: 96,
+            },
         }
     }
 
@@ -579,6 +612,7 @@ pub struct You {
     pub respawn_s: Option<u8>,
     /// Накопленная доля пикселя: нужна для точного предсказания движения.
     pub acc: i32,
+    pub gun: GunView,
     /// Запас блоков и секунд до следующего (`None` — сам не растёт).
     pub blocks: u8,
     pub refill_s: Option<u8>,
@@ -590,6 +624,15 @@ pub struct You {
     pub cam_dir: Dir,
     pub cam_up: bool,
     pub view: i16,
+}
+
+/// Состояние своей пушки.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub struct GunView {
+    /// Выстрелов до перегрева или конца обоймы.
+    pub left: u8,
+    /// Десятых долей секунды до конца перегрева или смены обоймы; 0 — стреляет.
+    pub wait: u8,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]

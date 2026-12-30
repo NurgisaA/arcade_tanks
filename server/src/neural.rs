@@ -244,8 +244,8 @@ impl Game {
             w.flag(me.shield);
             w.one(3, Some(me.class as usize));
             me.effects.iter().for_each(|e| w.put(*e as f32 / EFFECT as f32));
-            w.put(me.cooldown as f32 / 30.0);
-            w.flag(me.cooldown < EVERY);
+            w.put(me.ready_in() as f32 / 30.0);
+            w.flag(me.ready_in() < EVERY);
             w.put(stats.range as f32 / 90.0);
             w.put(me.protection as f32 / PROTECTION as f32);
             w.put(me.kit.blocks as f32 / 4.0);
@@ -273,7 +273,13 @@ impl Game {
             w.put(mates.len() as f32 / 4.0);
             if me.team != Team::Solo {
                 w.put((self.score[own] as f32 - self.score[1 - own] as f32) / 10.0);
+            } else {
+                w.put(0.0);
             }
+            // Добавлено позже остального, поэтому в конце раздела.
+            w.put(me.gun.left as f32 / stats.burst as f32);
+            w.flag(me.gun.jam);
+            w.put(me.gun.left as f32 / 6.0);
         });
         let shot = |t: &Tank| self.line_of_fire(me, t);
         w.section(4 * 27, |w| {
