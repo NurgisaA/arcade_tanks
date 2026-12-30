@@ -13,7 +13,7 @@ pub mod motion;
 pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 12;
+pub const VERSION: u16 = 13;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -90,8 +90,9 @@ impl Mode {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Team {
+    #[default]
     Solo,
     Red,
     Blue,
@@ -385,6 +386,8 @@ pub enum ClientMsg {
     JoinRoom(u32),
     /// Выбор класса; вступает в силу при следующем появлении на поле.
     SetClass(Class),
+    /// За какую команду играть; действует при входе в комнату. `Solo` — любая.
+    SetTeam(Team),
     LeaveRoom,
     Input {
         /// Номер намерения: по нему клиент узнаёт, что сервер уже учёл.

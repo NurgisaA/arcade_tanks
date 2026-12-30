@@ -4,8 +4,8 @@ use super::*;
 /// Пустая арена с двумя людьми в фазе игры.
 fn duel(mode: Mode) -> Game {
     let mut g = Game::new(mode, 0, MapSource::Random(Size::Small), 1);
-    g.join(1, "Аня".into(), Class::Medium);
-    g.join(2, "Боря".into(), Class::Medium);
+    g.join(1, "Аня".into(), Class::Medium, Team::Solo);
+    g.join(2, "Боря".into(), Class::Medium, Team::Solo);
     while g.phase != Phase::Playing {
         g.step();
     }
@@ -93,8 +93,8 @@ fn hits_kill_and_score() {
 #[test]
 fn teammates_are_immune() {
     let mut g = duel(Mode::Teams);
-    g.join(3, "Вова".into(), Class::Medium);
-    g.join(4, "Гена".into(), Class::Medium);
+    g.join(3, "Вова".into(), Class::Medium, Team::Solo);
+    g.join(4, "Гена".into(), Class::Medium, Team::Solo);
     let mate = if tank(&g, 3).team == tank(&g, 1).team { 3 } else { 4 };
     for (n, id) in [1, 2, 3, 4].into_iter().enumerate() {
         place(&mut g, id, 10, 30 + 15 * n as i32, Dir::Right);
@@ -156,7 +156,7 @@ fn leaving_drops_flag() {
 #[test]
 fn royale_always_ends_and_late_joiner_spectates() {
     let mut g = duel(Mode::Royale);
-    g.join(3, "Опоздал".into(), Class::Medium);
+    g.join(3, "Опоздал".into(), Class::Medium, Team::Solo);
     assert!(!tank(&g, 3).alive);
     for _ in 0..200 * SEC {
         g.step();
@@ -172,13 +172,39 @@ fn royale_always_ends_and_late_joiner_spectates() {
 fn bots_make_room_for_humans_and_teams_stay_even() {
     let mut g = Game::new(Mode::Teams, 6, MapSource::Random(Size::Small), 3);
     for id in 1..=6 {
-        g.join(id, format!("p{id}"), Class::Medium);
+        g.join(id, format!("p{id}"), Class::Medium, Team::Solo);
         let red = g.tanks.iter().filter(|t| t.team == Team::Red).count();
         assert_eq!((g.tanks.len(), red), (6, 3));
     }
     assert_eq!(g.bots(), 0);
     g.leave(1);
     assert_eq!((g.tanks.len(), g.bots()), (6, 1));
+}
+
+#[test]
+fn players_choose_a_team_while_bots_can_even_it() {
+    let count =
+        |g: &Game, team, bots| g.tanks.iter().filter(|t| t.team == team && t.bot.is_some() == bots).count();
+    let mut g = Game::new(Mode::Ctf, 6, MapSource::Random(Size::Small), 3);
+    for id in 1..=3 {
+        g.join(id, format!("p{id}"), Class::Medium, Team::Blue);
+        assert_eq!(g.team(id), Team::Blue);
+        assert_eq!(count(&g, Team::Red, true) + count(&g, Team::Red, false), 3, "стороны равны");
+    }
+    assert!(!denied(&mut g));
+    g.join(1, "лишний".into(), Class::Medium, Team::Blue);
+    assert_eq!((count(&g, Team::Blue, false), count(&g, Team::Red, false)), (3, 1));
+    assert!(denied(&mut g), "игроку объяснили, почему он за других");
+
+    // Без ботов силы уравнять некому.
+    let mut g = Game::new(Mode::Teams, 0, MapSource::Random(Size::Small), 3);
+    for (id, team) in [(1, Team::Blue), (2, Team::Red), (3, Team::Blue), (4, Team::Red)] {
+        g.join(id, format!("p{id}"), Class::Medium, Team::Blue);
+        assert_eq!(g.team(id), team);
+    }
+    let mut g = Game::new(Mode::Ffa, 0, MapSource::Random(Size::Small), 3);
+    g.join(1, "p".into(), Class::Medium, Team::Blue);
+    assert_eq!(g.team(1), Team::Solo);
 }
 
 #[test]
@@ -675,7 +701,7 @@ fn more_tanks_capture_faster_up_to_a_limit() {
     let time = |tanks: u32| {
         let mut g = control();
         for id in 3..3 + 2 * 3 {
-            g.join(id, format!("т{id}"), Class::Medium);
+            g.join(id, format!("т{id}"), Class::Medium, Team::Solo);
         }
         let red: Vec<u32> = g.tanks.iter().filter(|t| t.team == Team::Red).map(|t| t.id).collect();
         assert_eq!(red.len(), 4);
@@ -750,8 +776,8 @@ fn control_ends_by_score_or_time() {
 #[test]
 fn points_do_not_reveal_enemies() {
     let mut g = control();
-    g.join(3, "Вова".into(), Class::Medium);
-    g.join(4, "Гена".into(), Class::Medium);
+    g.join(3, "Вова".into(), Class::Medium, Team::Solo);
+    g.join(4, "Гена".into(), Class::Medium, Team::Solo);
     let blue = g.tanks.iter().find(|t| t.id > 2 && t.team == Team::Blue).unwrap().id;
     let red = 7 - blue;
     g.tanks.iter_mut().for_each(|t| t.protection = 0);
@@ -781,7 +807,7 @@ fn retaking_a_point_is_credited_once() {
     for round in 0..3 {
         if round == 2 {
             g.leave(1);
-            g.join(9, "Аня".into(), Class::Medium);
+            g.join(9, "Аня".into(), Class::Medium, Team::Solo);
             g.tanks.last_mut().unwrap().protection = 0;
         }
         let id = if round == 2 { 9 } else { 1 };

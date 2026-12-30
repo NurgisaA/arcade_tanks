@@ -7,10 +7,10 @@ use ratatui::text::Span;
 
 /// Ничья точка.
 pub const FREE: Rgb = [205, 208, 225];
-const ALARM: Rgb = [255, 214, 90];
+pub const ALARM: Rgb = [255, 214, 90];
 const LETTERS: [&str; MAX_POINTS] = ["A", "B", "C", "D", "E"];
 /// Те же буквы 3×5 для поля.
-const FONT: [[u8; 5]; MAX_POINTS] = [
+pub const FONT: [[u8; 5]; MAX_POINTS] = [
     [0b010, 0b101, 0b111, 0b101, 0b101],
     [0b110, 0b101, 0b110, 0b101, 0b110],
     [0b011, 0b100, 0b100, 0b100, 0b011],
@@ -31,7 +31,7 @@ pub fn team_color(t: Team) -> Rgb {
 }
 
 /// Чей прогресс накоплен в точке и какая доля круга заполнена.
-fn fill(p: &PointView) -> (Rgb, f32) {
+pub fn fill(p: &PointView) -> (Rgb, f32) {
     let team = if p.progress < 0 { Team::Red } else { Team::Blue };
     (team_color(team), p.progress.unsigned_abs().min(100) as f32 / 100.0)
 }

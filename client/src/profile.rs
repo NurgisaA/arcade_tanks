@@ -5,14 +5,38 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::{env, fs, io};
 
+/// Масштаб камеры.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default)]
+pub enum Zoom {
+    // Самый мелкий масштаб отключён. Вернуть: раскомментировать здесь, в `next`
+    // и в `ui::game`, убрать `alias`.
+    // Far,
+    #[default]
+    #[serde(alias = "Far")] // иначе старый профиль не прочитается и пропадут токены
+    Near,
+    /// Подробная картинка, размер — по окну.
+    Big,
+}
+
+impl Zoom {
+    pub fn next(self) -> Self {
+        match self {
+            // Zoom::Far => Zoom::Near,
+            Zoom::Near => Zoom::Big,
+            Zoom::Big => Zoom::Near, // Zoom::Far,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
     pub name: String,
     pub address: String,
     pub class: protocol::Class,
-    /// Крупный масштаб камеры.
-    pub near: bool,
+    /// За какую команду заходить; `Solo` — за любую.
+    pub team: protocol::Team,
+    pub zoom: Zoom,
     pub minimap: bool,
     pub tips_off: bool,
     /// Прочитанные подсказки.
@@ -32,7 +56,8 @@ impl Default for Profile {
             name: String::new(),
             address: String::new(),
             class: Default::default(),
-            near: false,
+            team: Default::default(),
+            zoom: Zoom::default(),
             minimap: true,
             tips_off: false,
             tips_seen: BTreeSet::new(),

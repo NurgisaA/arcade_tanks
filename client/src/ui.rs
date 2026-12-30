@@ -1,6 +1,7 @@
 //! Экраны и панели.
 
 use crate::app::{App, Chat, Match, Screen};
+use crate::profile::Zoom;
 use crate::world::{self, color, pickup_color, player_color, Rgb, BLUE, RED};
 use crate::{help, points, preview};
 use protocol::*;
@@ -209,6 +210,14 @@ fn mode_color(m: Mode) -> Rgb {
     }
 }
 
+fn team_choice(t: Team) -> &'static str {
+    match t {
+        Team::Solo => "любая",
+        Team::Red => "красные",
+        Team::Blue => "синие",
+    }
+}
+
 fn lobby(f: &mut Frame, app: &App) {
     let [top, body, foot] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(5), Constraint::Length(1)]).areas(f.area());
@@ -258,6 +267,11 @@ fn lobby(f: &mut Frame, app: &App) {
         .block(panel("Комнаты", ACCENT).title_bottom(match lobby.rooms.get(lobby.selected) {
             Some(r) => {
                 let mut notes = vec![];
+                if r.mode.has_teams() {
+                    let team = app.profile.team;
+                    let text = format!(" команда: ◀ {} ▶ ", team_choice(team));
+                    notes.push(paint(text, if team == Team::Solo { TEXT } else { team_color(team) }).bold());
+                }
                 if r.bots > 0 {
                     notes.push(paint(format!(" боты: {} ", r.skill.title()), DIM));
                 }
@@ -295,6 +309,7 @@ fn lobby(f: &mut Frame, app: &App) {
         foot,
         &[
             ("↑↓", "выбор"),
+            ("←→", "команда"),
             ("Enter", "войти"),
             ("Q", "танк"),
             ("N", "создать"),
@@ -309,7 +324,7 @@ fn lobby(f: &mut Frame, app: &App) {
         let option = &maps[c.map.min(maps.len() - 1)];
         let map = option.title.as_str();
         // Высота постоянная, чтобы окно не прыгало при перелистывании карт.
-        let area = centered(f.area(), 58, 10 + f.area().height.saturating_sub(13).min(18));
+        let area = centered(f.area(), 58, 11 + f.area().height.saturating_sub(14).min(18));
         f.render_widget(Clear, area);
         let fill = if c.fill == 0 {
             "без ботов".into()
@@ -324,6 +339,11 @@ fn lobby(f: &mut Frame, app: &App) {
             field("Боты", &arrows(&fill, c.field == 2), c.field == 2),
             field("Уровень", &arrows(app.profile.skill.title(), c.field == 3), c.field == 3),
             field("Карта", &arrows(map, c.field == 4), c.field == 4),
+            if Mode::ALL[c.mode].has_teams() {
+                field("Команда", &arrows(team_choice(app.profile.team), c.field == 5), c.field == 5)
+            } else {
+                field("Команда", "каждый за себя", c.field == 5)
+            },
             Line::default(),
             Line::from(paint("Enter — создать, Esc — отмена", DIM)).centered(),
         ];
@@ -471,7 +491,11 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
     let chat_h = if left.height >= 36 { 8 } else { 5 };
     let [field, chat] = Layout::vertical([Constraint::Min(5), Constraint::Length(chat_h)]).areas(left);
 
-    world::draw(f.buffer_mut(), field, m, app.me, app.profile.near, app.truecolor);
+    match app.profile.zoom {
+        Zoom::Big => app.gfx.draw(f.buffer_mut(), field, m, app.me, true),
+        Zoom::Near => app.gfx.draw(f.buffer_mut(), field, m, app.me, false),
+        // Zoom::Far => world::draw(f.buffer_mut(), field, m, app.me, app.truecolor),
+    }
     let title =
         if m.mode.has_teams() { "Чат: Enter — всем, T — команде" } else { "Чат: Enter" };
     chat_box(f, chat, &app.chat, title);
