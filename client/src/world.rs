@@ -16,7 +16,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub type Rgb = [u8; 3];
 
@@ -27,7 +27,9 @@ const MINE: Rgb = [90, 220, 110];
 pub const FAR: i32 = 3;
 /// На сколько долей делится пиксель при плавном сдвиге.
 const FINE_STEPS: i32 = 4;
-const VOID: Rgb = [8, 8, 14];
+pub const VOID: Rgb = [8, 8, 14];
+/// Темнее — не видно теней и следов, светлее — с полом сливаются танки.
+const FLOOR: Rgb = [37, 38, 47];
 const FOES: [Rgb; 8] = [
     [240, 90, 80],
     [255, 160, 60],
@@ -91,6 +93,20 @@ impl Canvas {
     pub(crate) fn blend(&mut self, x: i32, y: i32, c: Rgb, t: f32) {
         if let Some(p) = self.at(x, y) {
             *p = mix(*p, c, t);
+        }
+    }
+
+    /// Отсвет: пиксели вокруг светлеют и берут оттенок огня.
+    fn glow(&mut self, (cx, cy): (i32, i32), radius: f32, col: Rgb, power: f32) {
+        let n = radius.ceil() as i32;
+        for dy in -n..=n {
+            for dx in -n..=n {
+                let far = ((dx * dx + dy * dy) as f32).sqrt() / radius;
+                if let Some(p) = self.at(cx + dx, cy + dy).filter(|_| far < 1.0) {
+                    let k = power * (1.0 - far) * (1.0 - far);
+                    *p = std::array::from_fn(|i| (p[i] as f32 * (1.0 + k) + col[i] as f32 * 0.4 * k) as u8);
+                }
+            }
         }
     }
 
@@ -174,7 +190,7 @@ impl Scale {
     }
 }
 
-fn hash(x: i32, y: i32) -> u32 {
+pub(crate) fn hash(x: i32, y: i32) -> u32 {
     let h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
     (h ^ (h >> 13)).wrapping_mul(1_274_126_177) >> 16
 }
@@ -185,9 +201,9 @@ fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
     let n = hash(x, y);
     match t {
         Tile::Floor => {
-            let base = if (x / ts + y / ts) % 2 == 0 { [30, 30, 38] } else { [34, 34, 43] };
+            let base = if (x / ts + y / ts) % 2 == 0 { FLOOR } else { [42, 43, 53] };
             if n % 23 == 0 {
-                [44, 44, 54]
+                [55, 56, 67]
             } else {
                 base
             }
@@ -228,9 +244,9 @@ fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
             _ => [48, 118, 50],
         },
         Tile::Road => match (lx, ly) {
-            _ if n % 19 == 0 => [70, 68, 66],
-            (0, 0) => [84, 80, 70],
-            _ => [58, 56, 56],
+            _ if n % 19 == 0 => [84, 81, 77],
+            (0, 0) => [102, 96, 83],
+            _ => [70, 67, 66],
         },
         Tile::Mud => match n % 7 {
             0 | 1 => [66, 48, 30],
@@ -249,7 +265,7 @@ fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
             let mid = ts / 2;
             match (lx - mid).abs().max((ly - mid).abs()) {
                 0 => [255, 224, 90],
-                r if r == mid && (lx - mid).abs() == (ly - mid).abs() => [30, 30, 38],
+                r if r == mid && (lx - mid).abs() == (ly - mid).abs() => FLOOR,
                 _ if ly == mid => [120, 30, 26],
                 _ => [214, 58, 40],
             }
@@ -321,6 +337,59 @@ fn relief(map: &MapData, t: Tile, (x, y): (i32, i32), ts: i32, c: Rgb) -> Rgb {
         _ if rim => [150, 142, 176],
         Tile::Floor => mix(c, [122, 114, 150], 0.6),
         _ => mix(c, [255; 3], 0.1),
+    }
+}
+
+/// Тень от стены на соседней клетке. Свет падает слева сверху.
+fn wall_shadow(map: &MapData, t: Tile, (x, y): (i32, i32), ts: i32) -> f32 {
+    let (tx, ty) = (x / ts, y / ts);
+    let casts = |x: i32, y: i32| {
+        x >= 0 && y >= 0 && map.tile(x, y).blocks_sight() && map.high(x, y) == map.high(tx, ty)
+    };
+    if t.blocks_bullet() || t.is_span() {
+        1.0
+    } else if y % ts == 0 && casts(tx, ty - 1) {
+        0.55
+    } else if x % ts == 0 && casts(tx - 1, ty) {
+        0.7
+    } else {
+        1.0
+    }
+}
+
+/// Готовые пиксели земли и стен: они почти не меняются, а считать их в каждом
+/// кадре — самая долгая часть отрисовки.
+#[derive(Default)]
+pub struct Floor {
+    ts: i32,
+    px: Vec<Option<Rgb>>,
+}
+
+impl Floor {
+    /// Карта изменилась: посчитать заново.
+    pub fn stale(&mut self) {
+        self.px.clear();
+    }
+
+    fn pixel(&mut self, map: &MapData, (x, y): (i32, i32), ts: i32, tick: u32) -> Rgb {
+        let w = map.w as i32 * ts;
+        if self.ts != ts || self.px.is_empty() {
+            self.ts = ts;
+            self.px.clear();
+            self.px.resize((w * map.h as i32 * ts) as usize, None);
+        }
+        let kept = &mut self.px[(y * w + x) as usize];
+        if let Some(c) = *kept {
+            return c;
+        }
+        let t = map.tiles[(y / ts * map.w as i32 + x / ts) as usize];
+        let c = relief(map, t, (x, y), ts, tile_pixel(t, x, y, tick, ts));
+        let c = shade(c, wall_shadow(map, t, (x, y), ts));
+        let moving = matches!(t, Tile::Water | Tile::Repair) || t.is_portal();
+        if !moving {
+            *kept = Some(c);
+        }
+        c
     }
 }
 
@@ -406,7 +475,7 @@ const SPRITES: [[[u8; 5]; 5]; 3] = [
 const FAR_SPRITES: [[[u8; 3]; 3]; 3] =
     [[[3, 1, 3], [2, 3, 2], [2, 2, 2]], [[1, 3, 1], [2, 3, 2], [2, 2, 2]], [[0, 3, 0], [2, 3, 2], [1, 2, 1]]];
 
-fn sprite(class: Class, dir: Dir, x: i32, y: i32, ts: i32) -> u8 {
+pub fn sprite(class: Class, dir: Dir, x: i32, y: i32, ts: i32) -> u8 {
     let n = ts - 1;
     let (sx, sy) = match dir {
         Dir::Up => (x, y),
@@ -492,9 +561,9 @@ pub fn pickup_color(kind: PickupKind) -> Rgb {
     }
 }
 
-fn draw_pickup(c: &mut Canvas, p: &PickupView, tick: u32) {
-    let col = pickup_color(p.kind);
-    let icon: [u8; 3] = match p.kind {
+/// Значок 3×3, строка — три бита.
+pub fn pickup_icon(kind: PickupKind) -> [u8; 3] {
+    match kind {
         PickupKind::Repair => [0b010, 0b111, 0b010],
         PickupKind::Shield => [0b111, 0b111, 0b010],
         PickupKind::Rapid => [0b101, 0b101, 0b101],
@@ -504,7 +573,12 @@ fn draw_pickup(c: &mut Canvas, p: &PickupView, tick: u32) {
         PickupKind::Ghost => [0b111, 0b111, 0b101],
         PickupKind::Radar => [0b111, 0b101, 0b111],
         PickupKind::Supplies => [0b110, 0b111, 0b011],
-    };
+    }
+}
+
+fn draw_pickup(c: &mut Canvas, p: &PickupView, tick: u32) {
+    let col = pickup_color(p.kind);
+    let icon = pickup_icon(p.kind);
     let glow = 0.25 + 0.15 * (tick as f32 / 6.0).sin();
     let (cx, cy, n) = (c.sc(p.x), c.sc(p.y), c.ts / 2);
     for dy in -n..=n {
@@ -534,11 +608,12 @@ fn draw_flag(c: &mut Canvas, f: &FlagView, (x, y): (i32, i32), tick: u32) {
 }
 
 /// `smooth` — сдвиг долями пикселя: только для дальнего масштаба и TrueColor.
-pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth: bool) {
+#[allow(dead_code)] // самый мелкий масштаб отключён, вызов закомментирован в `ui::game`
+pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, smooth: bool) {
     let (Some(map), Some(s)) = (&m.map, &m.snap) else { return };
     let (w, h) = (area.width as i32, area.height as i32 * 2);
-    let ts = if near { TILE } else { FAR };
-    let scale = Scale { ts, smooth: smooth && !near };
+    let ts = FAR;
+    let scale = Scale { ts, smooth };
     let (mw, mh) = (map.w as i32 * ts, map.h as i32 * ts);
     // Камера следует за танком, но не выходит за карту. Считается она от того же
     // угла, что и танк, поэтому он стоит на экране ровно и всегда чёткий.
@@ -560,15 +635,25 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
             .then(|| map.tiles[(y / ts * map.w as i32 + x / ts) as usize])
     };
 
+    let mut ground = m.ground.lock().unwrap();
     // Неподвижный мир рисуем в целых пикселях с запасом и сдвигаем целиком.
     let mut c = Canvas { w: w + 1, h: h + 1, ts, ox, oy, px: vec![VOID; ((w + 1) * (h + 1)) as usize] };
     for y in oy..=oy + h {
         for x in ox..=ox + w {
             match tile(x, y) {
-                Some(t) => c.set(x, y, relief(map, t, (x, y), ts, tile_pixel(t, x, y, s.tick, ts))),
+                Some(_) => c.set(x, y, ground.pixel(map, (x, y), ts, s.tick)),
                 None if (-1..=mw).contains(&x) && (-1..=mh).contains(&y) => c.set(x, y, [90, 96, 120]),
                 None => {}
             }
+        }
+    }
+    for ((wx, wy), dark) in m.trail.iter(Instant::now()) {
+        // Издали пикселей меньше, чем в мире: берём те, что попали в середину.
+        let (x, y) = ((wx * ts).div_euclid(TILE), (wy * ts).div_euclid(TILE));
+        let shown = |p: i32, world: i32| (2 * p + 1) * TILE / (2 * ts) == world;
+        let soft = matches!(tile(x, y), Some(Tile::Floor | Tile::Road | Tile::Mud | Tile::Ramp));
+        if soft && shown(x, wx) && shown(y, wy) {
+            c.blend(x, y, VOID, dark);
         }
     }
     for (base, col) in m.bases.iter().zip([RED, BLUE]) {
@@ -611,7 +696,6 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
 
     // Дальше координаты экранные: (0, 0) — левый верхний угол поля.
     (c.ox, c.oy) = (0, 0);
-    let ground = c.px.clone();
     let place = |t: &TankView| {
         let p = m.tanks.get(&t.id).copied().unwrap_or((t.x as f32, t.y as f32));
         // Предметы всегда в целых пикселях: на таких мелких размытие режет глаз.
@@ -619,6 +703,19 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
     };
     let whole = |(x, y): (i32, i32)| (x.div_euclid(FINE_STEPS), y.div_euclid(FINE_STEPS));
     let point = |x: f32, y: f32| whole((to_whole(scale.center(x) - qx), to_whole(scale.center(y) - qy)));
+    // Огонь подсвечивает землю, стены и листву; танки рисуются поверх.
+    for b in &s.bullets {
+        c.glow(point(b.x as f32, b.y as f32), ts as f32 * 1.6, [255, 190, 90], 0.7);
+    }
+    for (born, f) in &m.fx {
+        let (radius, life, col) = fx_look(f.kind);
+        let left = 1.0 - born.elapsed().as_secs_f32() / life;
+        if left > 0.0 {
+            let radius = 2.5 * radius * ts as f32 / TILE as f32;
+            c.glow(point(f.x as f32, f.y as f32), radius, col, 1.5 * left);
+        }
+    }
+    let below = c.px.clone();
     for t in &s.tanks {
         let at = place(t);
         let path = if matches!(t.dir, Dir::Up | Dir::Down) { at.1 + qy } else { at.0 + qx };
@@ -639,7 +736,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
                     _ => 0.0,
                 };
                 if cover > 0.0 {
-                    c.blend(x, y, ground[(y * w + x) as usize], cover);
+                    c.blend(x, y, below[(y * w + x) as usize], cover);
                 }
             }
         }
@@ -711,6 +808,25 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
         }
     }
 
+    labels(buf, area, m, me, ts, |t| whole(place(t)), &calls);
+}
+
+/// Метка на экране: что, где и сколько секунд.
+pub type CallMark = (TeamCall, (i32, i32), f32);
+
+/// Имена, реакции, метки и стрелки к танкам за краем. Координаты — в половинах
+/// клетки терминала, `ts` — сторона танка в них же, `place` — его угол.
+pub fn labels(
+    buf: &mut Buffer,
+    area: Rect,
+    m: &Match,
+    me: u32,
+    ts: i32,
+    place: impl Fn(&TankView) -> (i32, i32),
+    calls: &[CallMark],
+) {
+    let Some(s) = &m.snap else { return };
+    let (w, h) = (area.width as i32, area.height as i32 * 2);
     let mut label = |x: i32, y: i32, text: &str, width: i32, col: Rgb| {
         let (sx, sy) = (x - width / 2, y.div_euclid(2));
         if sx >= 0 && sx + width <= w && sy >= 0 && sy < area.height as i32 {
@@ -718,18 +834,20 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
             buf.set_string(area.x + sx as u16, area.y + sy as u16, text, style);
         }
     };
+    // Над полоской здоровья: в крупном масштабе она выше.
+    let lift = (ts * 4 / 5).max(4);
     for t in &s.tanks {
-        let (x, y) = whole(place(t));
+        let (x, y) = place(t);
         let x = x + ts / 2;
         if let Some(e) = m.roster.iter().find(|e| e.id == t.id) {
             let col = if t.id == me { [255; 3] } else { mix(player_color(t.id, t.team, me), [255; 3], 0.35) };
-            label(x, y - 4, &e.name, e.name.chars().count() as i32, col);
+            label(x, y - lift, &e.name, e.name.chars().count() as i32, col);
         }
         if let Some((_, r)) = m.reactions.get(&t.id) {
-            label(x, y - 6, r.emoji(), 2, [255; 3]);
+            label(x, y - lift - 2, r.emoji(), 2, [255; 3]);
         }
     }
-    for (call, (x, y), _) in &calls {
+    for (call, (x, y), _) in calls {
         let (text, col) = (call.title(), call_color(*call));
         let len = text.chars().count() as i32;
         if (0..w).contains(x) && (0..h).contains(y) {
@@ -752,7 +870,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
     }
     // Известные танки за краем экрана (союзники, а с радаром и враги).
     for t in &s.tanks {
-        let (x, y) = whole(place(t));
+        let (x, y) = place(t);
         let (x, y) = (x + ts / 2, y + ts / 2);
         if (0..w).contains(&x) && (0..h).contains(&y) {
             continue;
@@ -762,12 +880,17 @@ pub fn draw(buf: &mut Buffer, area: Rect, m: &Match, me: u32, near: bool, smooth
     }
 }
 
-fn draw_fx(c: &mut Canvas, f: &Fx, (cx, cy): (i32, i32), age: Duration) {
-    let (radius, life, col): (f32, f32, Rgb) = match f.kind {
+/// Радиус в пикселях мира, время жизни в секундах и цвет.
+pub fn fx_look(kind: FxKind) -> (f32, f32, Rgb) {
+    match kind {
         FxKind::Hit => (2.0, 0.18, [255, 220, 120]),
         FxKind::Explosion => (8.0, 0.5, [255, 130, 40]),
         FxKind::Pickup => (6.0, 0.35, [120, 255, 200]),
-    };
+    }
+}
+
+fn draw_fx(c: &mut Canvas, f: &Fx, (cx, cy): (i32, i32), age: Duration) {
+    let (radius, life, col) = fx_look(f.kind);
     let t = age.as_secs_f32() / life;
     if t >= 1.0 {
         return;
@@ -893,6 +1016,41 @@ mod tests {
             // Свой танк не дрожит, пока камера едет за ним.
             assert_eq!(to_whole(q - settle(q)), 0);
         }
+    }
+
+    #[test]
+    fn walls_shade_the_ground_beside_them() {
+        let mut tiles = vec![Tile::Floor; 9];
+        tiles[4] = Tile::Steel;
+        let mut map = MapData { w: 3, h: 3, tiles, ..Default::default() };
+        let shadow = |map: &MapData, x, y| wall_shadow(map, map.tile(x / FAR, y / FAR), (x, y), FAR);
+        assert!(shadow(&map, 4, 6) < 1.0 && shadow(&map, 6, 4) < 1.0, "снизу и справа");
+        for (x, y) in [(4, 2), (2, 4), (4, 4), (4, 7), (0, 0)] {
+            assert_eq!(shadow(&map, x, y), 1.0, "{x} {y}");
+        }
+        // Стена внизу не затеняет высоту.
+        map.high = vec![false, false, false, false, false, false, false, true, false];
+        assert_eq!(shadow(&map, 4, 6), 1.0);
+    }
+
+    #[test]
+    fn kept_ground_follows_the_map() {
+        let mut tiles = vec![Tile::Floor; 9];
+        (tiles[4], tiles[8]) = (Tile::Brick, Tile::Water);
+        let mut map = MapData { w: 3, h: 3, tiles, ..Default::default() };
+        let all = |g: &mut Floor, map: &MapData, ts: i32, tick| {
+            (0..9 * ts * ts).map(|i| g.pixel(map, (i % (3 * ts), i / (3 * ts)), ts, tick)).collect::<Vec<_>>()
+        };
+        let mut kept = Floor::default();
+        for ts in [FAR, TILE, FAR] {
+            for tick in [0, 10, 20] {
+                assert_eq!(all(&mut kept, &map, ts, tick), all(&mut Floor::default(), &map, ts, tick));
+            }
+        }
+        assert_ne!(all(&mut kept, &map, FAR, 0), all(&mut kept, &map, FAR, 10), "вода движется");
+        map.tiles[4] = Tile::Floor;
+        kept.stale();
+        assert_eq!(all(&mut kept, &map, FAR, 0), all(&mut Floor::default(), &map, FAR, 0));
     }
 
     #[test]

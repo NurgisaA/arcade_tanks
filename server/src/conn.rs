@@ -155,6 +155,8 @@ struct Session {
     peer: Peer,
     room: Option<mpsc::Sender<Cmd>>,
     class: Class,
+    /// Желаемая команда.
+    team: Team,
     chat: Limiter,
     react: Limiter,
     call: Limiter,
@@ -171,6 +173,7 @@ impl Session {
             peer,
             room: None,
             class: Class::default(),
+            team: Team::default(),
             chat: Limiter::new(0.7, 5.0),
             react: Limiter::new(1.0, 3.0),
             call: Limiter::new(0.5, 3.0),
@@ -240,7 +243,8 @@ impl Session {
             return self.notice("Комната уже закрыта");
         };
         let (reply, answer) = oneshot::channel();
-        let _ = tx.send(Cmd::Join { peer: self.peer.clone(), class: self.class, reply }).await;
+        let _ =
+            tx.send(Cmd::Join { peer: self.peer.clone(), class: self.class, team: self.team, reply }).await;
         match answer.await {
             Ok(Ok(())) => {
                 self.hub.move_to(&self.peer, Some(id));
@@ -299,6 +303,7 @@ impl Session {
                 self.class = class;
                 self.to_room(Cmd::SetClass { id, class }).await;
             }
+            ClientMsg::SetTeam(team) => self.team = team,
             ClientMsg::LeaveRoom => {
                 self.leave_room().await;
                 self.hub.move_to(&self.peer, None);

@@ -2,6 +2,7 @@ mod app;
 mod controls;
 mod demo;
 mod fog;
+mod gfx;
 mod help;
 mod net;
 mod points;
@@ -10,7 +11,10 @@ mod profile;
 mod report;
 mod smooth;
 mod solo;
+mod term;
+mod tiles;
 mod tips;
+mod trail;
 mod ui;
 mod world;
 
@@ -23,8 +27,8 @@ use ratatui::crossterm::terminal::{
     supports_keyboard_enhancement, BeginSynchronizedUpdate, EndSynchronizedUpdate,
 };
 use ratatui::crossterm::{execute, queue};
-use ratatui::DefaultTerminal;
-use std::io::{self, stdout};
+use ratatui::prelude::{CrosstermBackend, Terminal};
+use std::io::{self, stdout, Stdout};
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
@@ -106,7 +110,9 @@ fn main() -> io::Result<()> {
         _solo = Some(s);
     }
 
-    let mut terminal = ratatui::init();
+    drop(ratatui::init()); // готовит терминал; рисуем через свой вывод
+    let mut terminal =
+        Terminal::new(term::Lean(CrosstermBackend::new(stdout()))).inspect_err(|_| ratatui::restore())?;
     let enhanced = supports_keyboard_enhancement().unwrap_or(false);
     // Windows сообщает об отпускании клавиш всегда.
     let releases = enhanced || cfg!(windows);
@@ -135,7 +141,7 @@ fn main() -> io::Result<()> {
     result
 }
 
-fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
+fn run(terminal: &mut Terminal<term::Lean<Stdout>>, app: &mut App) -> io::Result<()> {
     // Консоль Windows 10 и новее показывает все цвета, но не говорит об этом.
     app.truecolor =
         cfg!(windows) || std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");

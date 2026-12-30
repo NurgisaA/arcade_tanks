@@ -3,15 +3,19 @@
 use crate::controls::{latin, Controls};
 use crate::demo::{Download, Player};
 use crate::fog::Fog;
+use crate::gfx::Gfx;
 use crate::net::{split_code, Conn, Expect, Finder, NetEvent, OpenError};
 use crate::profile::Profile;
 use crate::smooth::{Pos, Smooth};
 use crate::tips::Tips;
+use crate::trail::Trail;
+use crate::world::Floor;
 use protocol::sight::Eye;
 use protocol::*;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const CHAT_KEEP: usize = 100;
@@ -40,6 +44,8 @@ pub struct Match {
     pub snap: Option<Snapshot>,
     pub tanks: HashMap<u32, Pos>,
     pub cam: Pos,
+    /// Куда и как далеко смотрит танк, в пикселях мира; поворачивается плавно.
+    pub look: Pos,
     /// По каждой оси: где камера и с какого времени там стоит.
     camera_since: [(f32, Instant); 2],
     pub roster: Vec<RosterEntry>,
@@ -53,6 +59,9 @@ pub struct Match {
     seq: u32,
     smooth: Smooth,
     pub fog: Fog,
+    pub trail: Trail,
+    /// Заполняется при отрисовке.
+    pub ground: Mutex<Floor>,
     lit_at: Instant,
     born: Instant,
     /// Время записи; в игре время обычное.
@@ -91,6 +100,9 @@ pub struct Lobby {
     asked: HashMap<MapRef, Instant>,
 }
 
+/// За столько секунд камера проходит две трети пути к новому взгляду.
+const LOOK: f32 = 0.18;
+
 /// Сколько пытаемся вернуться: столько же сервер держит место.
 const REJOIN: Duration = Duration::from_secs(60);
 
@@ -124,6 +136,8 @@ pub struct App {
     pub quit: bool,
     /// Терминал показывает любые цвета, а не только 256.
     pub truecolor: bool,
+    /// Отрисовка крупного масштаба.
+    pub gfx: Gfx,
     pub profile: Profile,
     pub finder: Finder,
     /// Открытая запись боя: тогда сети нет.
@@ -173,6 +187,7 @@ impl App {
             screen: Screen::Connect,
             quit: false,
             truecolor: true,
+            gfx: Gfx::default(),
             profile,
             finder: Finder::new(),
             demo: None,
@@ -327,6 +342,7 @@ impl App {
         if let Screen::Game(m) = &mut self.screen {
             m.smooth = Smooth::new(0, p.time());
             m.fx.clear();
+            m.trail = Trail::default();
         }
         if let Some(frame) = frame {
             self.on_msg(frame);
@@ -349,7 +365,7 @@ impl App {
                     self.watch(p);
                 }
             }
-            KeyCode::Char(c) if latin(c) == 'z' => self.profile.near = !self.profile.near,
+            KeyCode::Char(c) if latin(c) == 'z' => self.profile.zoom = self.profile.zoom.next(),
             KeyCode::Char(c) if latin(c) == 'm' => self.profile.minimap = !self.profile.minimap,
             _ => {}
         }
@@ -477,6 +493,7 @@ impl App {
                 }
                 self.next_refresh = Instant::now();
                 self.send(ClientMsg::SetClass(self.profile.class));
+                self.send(ClientMsg::SetTeam(self.profile.team));
                 self.room = self.rejoin.take().and_then(|r| r.room);
                 if let Some(room) = self.room {
                     // Прежний экран остаётся, пока сервер не ответит.
@@ -547,8 +564,11 @@ impl App {
                     snap: None,
                     tanks: HashMap::new(),
                     cam: (0.0, 0.0),
+                    look: (0.0, 0.0),
                     camera_since: [(0.0, Instant::now()); 2],
                     fog: Fog::default(),
+                    trail: Trail::default(),
+                    ground: Default::default(),
                     lit_at: Instant::now(),
                     roster: vec![],
                     feed: VecDeque::new(),
@@ -610,6 +630,14 @@ impl App {
             }
             other => {
                 if let Screen::Game(m) = &mut self.screen {
+                    match (&other, &m.map) {
+                        (ServerMsg::Map(_), _) => self.gfx.stale(),
+                        (ServerMsg::Tiles(list), Some(map)) => list
+                            .iter()
+                            .map(|(i, _)| (*i as i32 % map.w as i32, *i as i32 / map.w as i32))
+                            .for_each(|at| self.gfx.changed(at)),
+                        _ => {}
+                    }
                     m.on_msg(other);
                 }
             }
@@ -708,6 +736,16 @@ impl App {
         self.send(ClientMsg::SetClass(self.profile.class));
     }
 
+    /// Команда для следующего входа в комнату: любая, красные или синие.
+    fn cycle_team(&mut self, code: KeyCode) {
+        self.profile.team = match (self.profile.team, code == KeyCode::Right) {
+            (Team::Solo, true) | (Team::Blue, false) => Team::Red,
+            (Team::Red, true) | (Team::Solo, false) => Team::Blue,
+            _ => Team::Solo,
+        };
+        self.send(ClientMsg::SetTeam(self.profile.team));
+    }
+
     fn open_chat(&mut self, team_only: bool) {
         self.controls.stop();
         self.chat.open = Some(team_only);
@@ -786,6 +824,11 @@ impl App {
             KeyCode::Up => self.lobby.selected = (self.lobby.selected + n - 1) % n,
             KeyCode::Down => self.lobby.selected = (self.lobby.selected + 1) % n,
             KeyCode::Tab => self.open_chat(false),
+            KeyCode::Left | KeyCode::Right => {
+                if self.lobby.rooms.get(self.lobby.selected).is_some_and(|r| r.mode.has_teams()) {
+                    self.cycle_team(code);
+                }
+            }
             KeyCode::Enter => {
                 if let Some(id) = self.lobby.rooms.get(self.lobby.selected).map(|r| r.id) {
                     self.send(ClientMsg::JoinRoom(id));
@@ -894,8 +937,8 @@ impl App {
         let modes = Mode::ALL.len();
         match (code, c.field) {
             (KeyCode::Esc, _) => self.lobby.create = None,
-            (KeyCode::Up | KeyCode::BackTab, _) => c.field = (c.field + 4) % 5,
-            (KeyCode::Down | KeyCode::Tab, _) => c.field = (c.field + 1) % 5,
+            (KeyCode::Up | KeyCode::BackTab, _) => c.field = (c.field + 5) % 6,
+            (KeyCode::Down | KeyCode::Tab, _) => c.field = (c.field + 1) % 6,
             (KeyCode::Enter, _) => {
                 let map = maps.swap_remove(c.map).choice;
                 let (name, mode) = (c.name.clone(), Mode::ALL[c.mode]);
@@ -912,6 +955,7 @@ impl App {
                 let step = if k == KeyCode::Left { all - 1 } else { 1 };
                 self.profile.skill = Skill::ALL[(self.profile.skill as usize + step) % all];
             }
+            (KeyCode::Left | KeyCode::Right, 5) if Mode::ALL[c.mode].has_teams() => self.cycle_team(code),
             (KeyCode::Left, 4) => c.map = (c.map + maps.len() - 1) % maps.len(),
             (KeyCode::Right, 4) => c.map = (c.map + 1) % maps.len(),
             (KeyCode::Left, 2) => c.fill = c.fill.saturating_sub(1),
@@ -950,7 +994,7 @@ impl App {
             KeyCode::Char(c) if latin(c) == 'g' => self.call(TeamCall::Attack),
             KeyCode::Char(c) if latin(c) == 'h' => self.call(TeamCall::Help),
             KeyCode::Char(c) if latin(c) == 'v' => self.call(TeamCall::Defend),
-            KeyCode::Char(c) if latin(c) == 'z' => self.profile.near = !self.profile.near,
+            KeyCode::Char(c) if latin(c) == 'z' => self.profile.zoom = self.profile.zoom.next(),
             KeyCode::Char(c) if latin(c) == 'm' => self.profile.minimap = !self.profile.minimap,
             KeyCode::Char(c) if latin(c) == 't' => {
                 let teams = matches!(&self.screen, Screen::Game(m) if m.mode.has_teams());
@@ -987,6 +1031,7 @@ impl Match {
             self.smooth.frame(self.clock.unwrap_or(self.born.elapsed().as_secs_f64()), map)
         {
             let now = Instant::now();
+            self.trail.update(now, &frame.snap.tanks, &fx);
             self.fx.extend(fx.into_iter().map(|f| (now, f)));
             (self.snap, self.tanks, self.cam) = (Some(frame.snap), frame.tanks, frame.cam);
             if let Some(s) = &self.snap {
@@ -1000,7 +1045,12 @@ impl Match {
                     dir: tank.map_or(s.you.cam_dir, |t| t.dir),
                     range: s.you.view as i32,
                 };
-                self.fog.update(map, eye, now.duration_since(self.lit_at).as_secs_f32());
+                let dt = now.duration_since(self.lit_at).as_secs_f32();
+                self.fog.update(map, eye, dt);
+                let (dx, dy) = eye.dir.delta();
+                let turn = 1.0 - (-dt / LOOK).exp();
+                self.look.0 += ((dx * eye.range) as f32 - self.look.0) * turn;
+                self.look.1 += ((dy * eye.range) as f32 - self.look.1) * turn;
                 self.lit_at = now;
             }
             for (since, v) in self.camera_since.iter_mut().zip([self.cam.0, self.cam.1]) {
@@ -1022,6 +1072,8 @@ impl Match {
             ServerMsg::Map(mut m) if !m.tiles.is_empty() && m.w as usize * m.h as usize == m.tiles.len() => {
                 self.bases = [None; 2];
                 self.fog = Fog::default();
+                self.trail = Trail::default();
+                self.ground.get_mut().unwrap().stale();
                 m.name = clean_text(&m.name, MAX_MAP_NAME);
                 self.map = Some(m);
             }
@@ -1029,6 +1081,7 @@ impl Match {
                 if let Some(map) = &mut self.map {
                     for (i, t) in list {
                         self.fog.stale();
+                        self.ground.get_mut().unwrap().stale();
                         if let Some(x) = map.tiles.get_mut(i as usize) {
                             *x = t;
                         }

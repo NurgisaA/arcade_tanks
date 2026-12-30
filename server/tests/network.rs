@@ -371,6 +371,21 @@ fn blocks_are_built_by_the_server() {
     b.until(brick);
 }
 
+/// Друзья выбирают одну команду и попадают в неё вместе.
+#[test]
+fn a_player_joins_the_chosen_team() {
+    let addr = start("team");
+    let mut a = Client::login(addr, "friend");
+    // Без просьбы первый попал бы к красным.
+    a.send(ClientMsg::SetTeam(Team::Blue));
+    a.enter(Mode::Teams);
+    let team = a.until(|m| match m {
+        ServerMsg::Roster(r) => r.iter().find(|e| e.name == "friend").map(|e| e.team),
+        _ => None,
+    });
+    assert_eq!(team, Team::Blue);
+}
+
 /// Обрыв связи: танк ждёт хозяина, а чужой на его место не сядет.
 #[test]
 fn a_dropped_player_returns_to_the_same_tank() {

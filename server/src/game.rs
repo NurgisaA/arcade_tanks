@@ -103,7 +103,7 @@ pub enum Event {
         call: TeamCall,
         pos: (i32, i32),
     },
-    /// Отказ в стройке; видит только сам игрок.
+    /// Отказ в просьбе; видит только сам игрок.
     Denied {
         id: u32,
         why: &'static str,
@@ -346,8 +346,18 @@ impl Game {
         self.tanks.iter().any(|t| t.bot.is_none() && t.in_round && t.enemy_of(id, team))
     }
 
-    pub fn join(&mut self, id: u32, name: String, class: Class) {
-        let team = self.pick_team(false);
+    /// `want` — желаемая команда, `Solo` — любая.
+    pub fn join(&mut self, id: u32, name: String, class: Class, want: Team) {
+        let mut team = self.pick_team(false);
+        if self.mode.has_teams() && want != Team::Solo && want != team {
+            if self.has_place(want) {
+                team = want;
+            } else {
+                self.events.push(Event::Denied {
+                    id, why: "В этой команде нет мест: вы играете за другую"
+                });
+            }
+        }
         self.add_tank(id, name, team, class, None);
         self.balance_bots();
     }
@@ -423,6 +433,14 @@ impl Game {
         } else {
             Team::Blue
         }
+    }
+
+    /// Можно ли сесть в команду по желанию: силы должны уравнять боты, а без
+    /// них — разница не больше одного человека.
+    fn has_place(&self, team: Team) -> bool {
+        let humans =
+            |own: bool| self.tanks.iter().filter(|t| t.bot.is_none() && (t.team == team) == own).count();
+        humans(true) < (self.fill / 2).max(humans(false) + 1)
     }
 
     fn add_tank(&mut self, id: u32, name: String, team: Team, class: Class, bot: Option<BotBrain>) {

@@ -21,6 +21,7 @@ pub enum Cmd {
     Join {
         peer: Peer,
         class: Class,
+        team: Team,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Leave(u32),
@@ -177,7 +178,7 @@ impl Room {
 
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Join { peer, class, reply } => {
+            Cmd::Join { peer, class, team, reply } => {
                 // Имя подтверждено токеном при входе, поэтому это тот же игрок.
                 // Старое соединение могло ещё не заметить обрыва.
                 let same = |name: &str| key(name) == key(&peer.name);
@@ -200,7 +201,7 @@ impl Room {
                     self.game.set_class(peer.id, class);
                     FeedEvent::Back(peer.name.clone())
                 } else {
-                    self.game.join(peer.id, peer.name.clone(), class);
+                    self.game.join(peer.id, peer.name.clone(), class, team);
                     FeedEvent::Joined(peer.name.clone())
                 };
                 self.broadcast(&ServerMsg::Feed(news));
