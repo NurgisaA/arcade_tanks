@@ -20,8 +20,9 @@ BASE = dict(kill=1.0, death=-1.0, dealt=0.15, taken=-0.12, pickup=0.05, shot=-0.
 REWARDS = {
     "duel": BASE,
     "team": dict(BASE, score=0.3, lost=-0.3, win=1.0, loss=-1.0),
-    "ctf": dict(BASE, kill=0.5, death=-0.6, capture=3.0, score=2.0, lost=-2.0, flag=0.6, back=0.5,
-                approach=0.01, win=1.0, loss=-1.0),
+    # За убийства — мало: иначе сеть охотится и забывает о флаге.
+    "ctf": dict(BASE, kill=0.2, death=-0.4, dealt=0.05, taken=-0.05, capture=6.0, score=3.0, lost=-3.0, flag=1.5,
+                back=0.7, approach=0.05, win=1.0, loss=-1.0),
     "control": dict(BASE, kill=0.5, death=-0.6, point=1.0, score=0.12, lost=-0.12, approach=0.005, win=1.0,
                     loss=-1.0),
     "royale": dict(BASE, kill=0.6, death=-1.5, win=3.0, pickup=0.1),
@@ -44,6 +45,9 @@ def matches(stage, n, skill="any"):
                [config(stage, 6, 6, True, size="medium", secs=150)] * (n // 8)
     if stage == "royale":
         return [solo(mode="royale", tanks=10, learners=4, size="large")] * (n // 4)
+    if stage == "flag":
+        # В основном флаг, а остальное — чтобы не забывалось.
+        return matches("ctf", n, skill) + sum((matches(s, n // 8, skill) for s in ("duel", "team", "control", "royale")), [])
     if stage == "all":
         return sum((matches(s, n // 4, skill) for s in ("duel", "team", "ctf", "control", "royale")), [])
     raise SystemExit(f"нет этапа {stage}")
@@ -204,6 +208,13 @@ def play(a):
     start, seen, best = time.time(), 0, -1.0
     gains = np.zeros((N, len(GAINS))); hist = []
     for it in range(1, 10**9):
+        # Пауза: пока в папке прогона лежит файл pause, стоим, и время не идёт.
+        if (a.out / "pause").exists():
+            save(net, a.out / "last.pt", решений=seen)
+            since = time.time()
+            while (a.out / "pause").exists():
+                time.sleep(1)
+            start += time.time() - since
         part = (time.time() - start) / (a.minutes * 60)
         for p in opt.param_groups:
             p["lr"] = a.lr * max(0.1, 1 - part)
@@ -270,7 +281,7 @@ def play(a):
                 подобрал=int(t[4]), блоков=int(t[5]), взял=int(t[8] + t[11]))
             gains[:] = 0
         if it % a.exam_every == 0 or part >= 1:
-            stages = [a.stage] if a.stage != "all" else list(EXAMS)
+            stages = [a.stage] if a.stage in EXAMS else list(EXAMS)
             r = report(net, stages, 120)
             mark = float(np.mean([r[s]["share"] if s != "royale" else min(1, r[s]["win"] * 4) for s in stages]))
             save(net, a.out / "last.pt", решений=seen, экзамен=r)
