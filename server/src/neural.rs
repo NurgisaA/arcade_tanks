@@ -429,8 +429,14 @@ impl Game {
         let own = me.team.index().unwrap_or(0);
         if self.flags.len() == 2 {
             let (mine, theirs) = (&self.flags[own], &self.flags[1 - own]);
-            let first = if theirs.carrier == Some(me.id) { mine.home } else { theirs.pos };
-            return (Some(cell(first)), Some(cell(mine.pos)));
+            // Чужой флаг уже везёт свой, а наш унесён: сдать не дадут, пока его
+            // не отобьём. Иначе обе команды сидят по базам с чужими флагами.
+            let held = theirs.carrier.and_then(|id| self.get(id)).is_some_and(|t| t.team == me.team);
+            return match theirs.carrier == Some(me.id) {
+                true => (Some(cell(mine.home)), Some(cell(mine.pos))),
+                false if held && !mine.at_home() => (Some(cell(mine.pos)), Some(cell(theirs.pos))),
+                false => (Some(cell(theirs.pos)), Some(cell(mine.pos))),
+            };
         }
         if !self.points.is_empty() {
             let mut list: Vec<&ControlPoint> = self.points.iter().collect();

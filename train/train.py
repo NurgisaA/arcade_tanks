@@ -22,7 +22,7 @@ REWARDS = {
     "team": dict(BASE, score=0.3, lost=-0.3, win=1.0, loss=-1.0),
     # За убийства — мало: иначе сеть охотится и забывает о флаге.
     "ctf": dict(BASE, kill=0.2, death=-0.4, dealt=0.05, taken=-0.05, capture=6.0, score=3.0, lost=-3.0, flag=1.5,
-                back=0.7, approach=0.05, win=1.0, loss=-1.0),
+                back=2.0, approach=0.05, win=1.0, loss=-1.0),
     "control": dict(BASE, kill=0.5, death=-0.6, point=1.0, score=0.12, lost=-0.12, approach=0.005, win=1.0,
                     loss=-1.0),
     "royale": dict(BASE, kill=0.6, death=-1.5, win=3.0, pickup=0.1),

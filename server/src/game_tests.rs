@@ -1786,3 +1786,30 @@ fn bots_drive_through_portals() {
     }
     assert!(late <= 1, "застрял {late} раз из 20");
 }
+
+#[test]
+#[ignore = "замер, а не проверка"]
+fn flag_standoff() {
+    for skill in [Skill::Hard, Skill::Neuro] {
+        let (mut all, mut both, mut one, mut caps) = (0u32, 0u32, 0u32, 0u32);
+        for seed in 0..16 {
+            let mut g =
+                Game::new(Mode::Ctf, 8, MapSource::Random(Size::Medium), 300 + seed).with_skill(skill);
+            for _ in 0..4 * 60 * SEC {
+                g.step();
+                if g.is_playing() {
+                    let n = g.flags.iter().filter(|f| f.carrier.is_some()).count();
+                    all += 1;
+                    both += (n == 2) as u32;
+                    one += (n == 1) as u32;
+                }
+            }
+            caps += (g.score[0] + g.score[1]) as u32;
+        }
+        println!(
+            "{skill:?}: оба флага унесены {}% времени, один {}%, сдано {caps}",
+            both * 100 / all,
+            one * 100 / all
+        );
+    }
+}
