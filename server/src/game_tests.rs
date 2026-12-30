@@ -1813,3 +1813,42 @@ fn flag_standoff() {
         );
     }
 }
+
+/// Замер: нейроботы против сложных ботов во флаге, поровну и в меньшинстве.
+#[test]
+#[ignore = "замер, а не проверка"]
+fn neuro_against_bots() {
+    for (nets, bots) in [(5, 5), (5, 6)] {
+        let play = |seed: u64| {
+            let side = [Team::Red, Team::Blue][(seed % 2) as usize];
+            let other = [Team::Blue, Team::Red][(seed % 2) as usize];
+            let spec = |team, skill| BotSpec { team, skill, class: None };
+            let crew = [vec![spec(side, Skill::Neuro); nets], vec![spec(other, Skill::Hard); bots]].concat();
+            let mut g = Game::new(Mode::Ctf, 0, MapSource::Random(Size::Medium), 500 + seed).with_crew(&crew);
+            for _ in 0..12 * 60 * SEC {
+                g.step();
+                if g.events.drain(..).any(|e| matches!(e, Event::RoundEnd { .. })) {
+                    break;
+                }
+            }
+            let own = side.index().unwrap();
+            let kills = |t: Team| g.tanks.iter().filter(|x| x.team == t).map(|x| x.kills as i32).sum::<i32>();
+            (g.score[own] as i32 - g.score[1 - own] as i32, kills(side), kills(other))
+        };
+        let play = &play;
+        let all: Vec<_> = std::thread::scope(|s| {
+            let jobs: Vec<_> =
+                (0..6).map(|k| s.spawn(move || (k..60).step_by(6).map(play).collect::<Vec<_>>())).collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        });
+        let n = |f: fn(i32) -> bool| all.iter().filter(|r| f(r.0)).count();
+        println!(
+            "{nets} на {bots}: победы {} ничьи {} поражения {}; убийства {}:{}",
+            n(|d| d > 0),
+            n(|d| d == 0),
+            n(|d| d < 0),
+            all.iter().map(|r| r.1).sum::<i32>(),
+            all.iter().map(|r| r.2).sum::<i32>()
+        );
+    }
+}
