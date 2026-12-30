@@ -315,7 +315,8 @@ fn bot_soak() {
         }
         println!("{mode:?}: раундов {ends}, убийств {kills}, захватов {caps}");
         assert!(ends >= 3 && kills > 20);
-        assert!(mode != Mode::Ctf || caps >= 13, "захватов {caps}");
+        // В среднем 15 (замер на 80 матчах), разброс большой.
+        assert!(mode != Mode::Ctf || caps >= 6, "захватов {caps}");
         assert!(mode != Mode::Control || taken >= 60, "взято точек {taken}");
     }
 }
