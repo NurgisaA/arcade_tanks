@@ -1326,7 +1326,12 @@ fn portals_move_tanks_once() {
     (g.tanks[0].ported, g.tanks[1].ported) = (false, false);
     g.step();
     assert_eq!((tank(&g, 1).x, tank(&g, 2).x), (25, 100));
-    assert_eq!(g.map.next_step((5, 5), false, (21, 15)), Some((20, 15)), "боты знают короткий путь");
+    assert_eq!(g.map.next_step((4, 5), false, (21, 15)), Some((5, 5)), "боты знают короткий путь");
+    // Насквозь портал не проехать: путь мимо него идёт в обход.
+    assert_ne!(g.map.next_step((4, 5), false, (7, 5)), Some((5, 5)));
+    // Стоящий на портале, откуда вышел, сходит с него и возвращается.
+    let step = g.map.next_step((5, 5), false, (21, 15)).unwrap();
+    assert_eq!((step.0 - 5).abs() + (step.1 - 5).abs(), 1);
 }
 
 #[test]
@@ -1660,4 +1665,124 @@ fn an_ordered_crew_stays_as_it_is() {
     let g =
         Game::new(Mode::Ffa, 0, MapSource::Random(Size::Medium), 3).with_crew(&vec![bot(Team::Solo); 500]);
     assert_eq!(g.bots(), MAX_FILL as usize);
+}
+
+/// Замер пользы командира: одна команда с ним, другая — каждый сам за себя.
+#[test]
+#[ignore = "замер, а не проверка"]
+fn commander_rate() {
+    let maps = protocol::load_dir(std::path::Path::new("../maps")).0;
+    for mode in [Mode::Teams, Mode::Control] {
+        for authored in [false, true] {
+            let play = |seed: u64| {
+                let side = [Team::Red, Team::Blue][(seed % 2) as usize];
+                let source = if authored {
+                    MapSource::Fixed(maps[seed as usize / 2 % maps.len()].clone())
+                } else {
+                    MapSource::Random(Size::Medium)
+                };
+                let mut g = Game::new(mode, 10, source, 70_000 + seed / 2).with_skill(Skill::Hard);
+                g.tanks.iter_mut().for_each(|t| t.bot.as_mut().unwrap().alone = t.team != side);
+                for _ in 0..5 * 60 * SEC {
+                    g.step();
+                    if g.events.drain(..).any(|e| matches!(e, Event::RoundEnd { .. })) {
+                        break;
+                    }
+                }
+                let own = side.index().unwrap();
+                (g.score[own] as i64, g.score[1 - own] as i64)
+            };
+            let play = &play;
+            let all: Vec<(i64, i64)> = std::thread::scope(|s| {
+                let jobs: Vec<_> = (0..6)
+                    .map(|k| s.spawn(move || (k..240).step_by(6).map(play).collect::<Vec<_>>()))
+                    .collect();
+                jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+            });
+            let n = |f: &dyn Fn(&(i64, i64)) -> bool| all.iter().filter(|s| f(s)).count();
+            println!(
+                "{mode:?} свои карты {authored}: победы {} ничьи {} поражения {}; счёт {}:{}",
+                n(&|s| s.0 > s.1),
+                n(&|s| s.0 == s.1),
+                n(&|s| s.0 < s.1),
+                all.iter().map(|s| s.0).sum::<i64>(),
+                all.iter().map(|s| s.1).sum::<i64>()
+            );
+        }
+    }
+}
+
+/// Союзники собрались на базе, а флагоносец всё равно проезжает и сдаёт флаг.
+#[test]
+fn mates_let_the_carrier_through() {
+    let mut delivered = 0;
+    for seed in 0..12 {
+        let mut g = Game::new(Mode::Ctf, 10, MapSource::Random(Size::Medium), 900 + seed);
+        g.reset_round();
+        g.phase = Phase::Playing;
+        g.timer = 3 * 60 * SEC;
+        for t in g.tanks.iter_mut().filter(|t| t.team == Team::Blue) {
+            (t.alive, t.respawn) = (false, u32::MAX);
+        }
+        let (bx, by) = (g.flags[0].home.0 / TILE, g.flags[0].home.1 / TILE);
+        let red: Vec<u32> = g.tanks.iter().filter(|t| t.team == Team::Red).map(|t| t.id).collect();
+        // Четверо стоят на базе и вокруг неё, пятый везёт флаг издалека.
+        let free: Vec<_> = (-3..=3)
+            .flat_map(|y| (-3..=3).map(move |x| (bx + x, by + y)))
+            .filter(|c| g.map.reachable(c.0, c.1) && !g.map.tile(c.0, c.1).blocks_tank())
+            .collect();
+        let mut near = free.clone();
+        near.sort_by_key(|c| (c.0 - bx).abs() + (c.1 - by).abs());
+        for (id, c) in red[1..].iter().zip(near) {
+            place(&mut g, *id, c.0 * TILE, c.1 * TILE, Dir::Left);
+        }
+        let (fx, fy) = (g.flags[1].home.0 / TILE, g.flags[1].home.1 / TILE);
+        place(&mut g, red[0], fx * TILE, fy * TILE, Dir::Left);
+        for _ in 0..40 * SEC {
+            g.step();
+            if g.score[0] > 0 {
+                delivered += 1;
+                break;
+            }
+        }
+    }
+    assert!(delivered >= 11, "сдали {delivered} из 12");
+}
+
+/// Стена поперёк карты, путь — только через портал: бот проезжает его.
+#[test]
+fn bots_drive_through_portals() {
+    let mut g = duel(Mode::Ffa);
+    let (w, h) = (g.map.w as u16, g.map.h as u16);
+    let mut tiles = vec![Tile::Floor; w as usize * h as usize];
+    (0..h as usize).for_each(|y| tiles[y * w as usize + 15] = Tile::Steel);
+    tiles[5 * w as usize + 10] = Tile::PortalA;
+    tiles[15 * w as usize + 20] = Tile::PortalA;
+    g.map = Map::from_data(&MapData { name: "x".into(), w, h, tiles, ..Default::default() });
+    g.add_bot(Team::Solo, Skill::Hard, None);
+    let bot = g.tanks.last().unwrap().id;
+    place(&mut g, 1, 1, 100, Dir::Right);
+    place(&mut g, 2, 1, 110, Dir::Right);
+    for id in [1, 2] {
+        let i = g.index_of(id).unwrap();
+        (g.tanks[i].alive, g.tanks[i].respawn) = (false, u32::MAX);
+    }
+    place(&mut g, bot, 20, 50, Dir::Right);
+    let i = g.index_of(bot).unwrap();
+    // Только что вышел из портала, а новая цель — снова на той стороне.
+    let mut late = 0;
+    for k in 0..20 {
+        let (at, goal) = if k % 2 == 0 { ((10, 5), (25, 8)) } else { ((20, 15), (4, 12)) };
+        place(&mut g, bot, at.0 * TILE, at.1 * TILE, Dir::Right);
+        g.tanks[i].ported = true;
+        g.tanks[i].bot = Some(BotBrain::new(Persona::Neutral, Skill::Hard));
+        g.tanks[i].bot.as_mut().unwrap().set_goal(goal);
+        let across = |g: &Game| (tank(g, bot).center().0 > 15 * TILE) == (goal.0 > 15);
+        let took = (0..10 * SEC).position(|_| {
+            g.step();
+            across(&g)
+        });
+        late += took.is_none_or(|t| t > 3 * SEC as usize) as u32;
+    }
+    assert!(late <= 1, "застрял {late} раз из 20");
 }

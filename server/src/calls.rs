@@ -8,8 +8,8 @@ use super::*;
 
 /// Сколько тактов на метку откликаются боты.
 const ACTIVE: u32 = 10 * SEC;
-/// Сколько ботов едет по одной метке: остальные заняты своим делом.
-const HELPERS: usize = 2;
+/// Из скольких ботов команды один едет по метке: остальные заняты своим делом.
+const SHARE: usize = 3;
 /// Дальше стольких клеток вперёд «атакуем» не показывает.
 const REACH: i32 = 12;
 /// Ближе стольких клеток бот уже «приехал».
@@ -72,27 +72,48 @@ impl Game {
     /// Клетка, куда боту ехать по метке; `None` — у него своё дело.
     pub(super) fn answer_call(&self, i: usize, brain: &BotBrain) -> Option<Point> {
         let me = &self.tanks[i];
-        let dist = |t: &Tank, c: &Call| {
-            let (x, y) = t.center();
-            (x - c.pos.0).abs() + (y - c.pos.1).abs()
-        };
-        // Флагоносец, отходящий и (для атаки) защитник базы не отвлекаются.
-        let free = |t: &Tank, role: Role, c: &Call| {
-            let carrying = self.flags.iter().any(|f| f.carrier == Some(t.id));
-            let guard = role == Role::Defend && c.call == TeamCall::Attack;
-            t.alive && t.team == c.team && !carrying && !guard && role != Role::Retreat
-        };
-        for c in self.calls.iter().rev().filter(|c| free(me, brain.role, c)) {
-            let mine = (dist(me, c), me.id);
-            let closer = self
-                .tanks
-                .iter()
-                .filter(|t| t.bot.as_ref().is_some_and(|b| free(t, b.role, c)) && (dist(t, c), t.id) < mine);
-            let near = mine.0 <= ARRIVED * TILE && c.call != TeamCall::Defend;
-            if !near && closer.count() < HELPERS {
+        for c in self.calls.iter().rev().filter(|c| c.team == me.team) {
+            let mine = self.worth(me, brain.role, c);
+            let mates = || self.tanks.iter().filter(|t| t.team == c.team && t.id != me.id);
+            let bots = 1 + mates().filter(|t| t.bot.is_some()).count();
+            let better = mates()
+                .filter_map(|t| Some((self.worth(t, t.bot.as_ref()?.role, c), t.id)))
+                .filter(|o| o.0 > 0 && (o.0, me.id) > (mine, o.1));
+            let near = distance(me, c) <= ARRIVED * TILE && c.call != TeamCall::Defend;
+            if mine > 0 && !near && better.count() < bots.div_ceil(SHARE) {
                 return Some((c.pos.0.div_euclid(TILE), c.pos.1.div_euclid(TILE)));
             }
         }
         None
     }
+
+    /// Стоит ли ехать: важность метки минус дорога и минус то, что придётся
+    /// бросить. Ноль и меньше — не стоит.
+    fn worth(&self, t: &Tank, role: Role, c: &Call) -> i32 {
+        if !t.alive || self.flags.iter().any(|f| f.carrier == Some(t.id)) {
+            return 0;
+        }
+        let call = match c.call {
+            TeamCall::Help => 60,
+            TeamCall::Defend => 50,
+            TeamCall::Attack => 45,
+        };
+        let busy = match role {
+            Role::Retreat | Role::Carry | Role::Zone => return 0,
+            // Одинокий защитник базы её ради атаки не бросит.
+            Role::Defend if self.mode == Mode::Ctf && c.call == TeamCall::Attack => return 0,
+            Role::Defend | Role::Intercept => 25,
+            Role::Escort => 20,
+            Role::Capture => 10,
+            // Уже едет — не передумывает на полпути.
+            Role::Answer => -15,
+            _ => 0,
+        };
+        call - busy - distance(t, c) / (2 * TILE)
+    }
+}
+
+fn distance(t: &Tank, c: &Call) -> i32 {
+    let (x, y) = t.center();
+    (x - c.pos.0).abs() + (y - c.pos.1).abs()
 }

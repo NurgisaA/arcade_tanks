@@ -170,6 +170,8 @@ pub(super) struct BotBrain {
     build_at: u32,
     /// Танком управляет нейросеть.
     pub(super) mind: Option<Box<neural::Mind>>,
+    /// Без командира: нужно, чтобы измерить пользу от него.
+    pub(super) alone: bool,
     /// Учитель: решает сам, а `mind` только наблюдает.
     pub(super) watched: bool,
 }
@@ -181,6 +183,11 @@ impl BotBrain {
         brain
     }
 
+    /// Слушает командира. Лёгкие боты играют каждый за себя.
+    pub(super) fn obeys(&self) -> bool {
+        !self.alone && !self.neural() && self.skill != Skill::Easy
+    }
+
     /// Решает нейросеть, а не правила.
     pub(super) fn neural(&self) -> bool {
         self.mind.is_some() && !self.watched
@@ -189,6 +196,11 @@ impl BotBrain {
     pub(super) fn set_skill(&mut self, skill: Skill) {
         self.skill = skill;
         self.mind = (skill == Skill::Neuro).then(|| Box::new(neural::Mind::thinking()));
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_goal(&mut self, goal: Point) {
+        self.goal = Some(goal);
     }
 
     #[cfg(feature = "gym")]
@@ -293,6 +305,11 @@ impl Game {
             }
         }
 
+        if let Some(away) = self.make_way(&self.tanks[i]) {
+            brain.step = None;
+            return (Some(away), fire);
+        }
+
         // Застряли (например, упёрлись в другой танк) — дёргаемся вбок.
         let idle = pos == brain.last_pos && brain.want.is_some();
         brain.stuck = if idle { brain.stuck + 1 } else { 0 };
@@ -309,7 +326,8 @@ impl Game {
         }
 
         let here = tile_of(center);
-        let mut plan_step = brain.step == Some(here);
+        // Доехали до клетки — или портал унёс нас совсем в другое место.
+        let mut plan_step = brain.step.is_some_and(|s| s == here || distance(s, here) > 2);
         if self.tick >= brain.think_at {
             brain.think_at = self.tick + self.rng.gen_range(ability.think);
             if brain.goal == Some(here) {
@@ -330,7 +348,8 @@ impl Game {
             plan_step = true;
         }
         if plan_step {
-            brain.step = brain.goal.and_then(|g| self.map.next_step(here, up, g));
+            let busy = self.parked_mates(&self.tanks[i]);
+            brain.step = brain.goal.and_then(|g| self.map.next_step_around(here, up, g, &busy));
             brain.want = brain
                 .step
                 .and_then(|(nx, ny)| Dir::ALL.into_iter().find(|d| d.delta() == (nx - here.0, ny - here.1)));
@@ -461,7 +480,11 @@ impl Game {
             return self.ctf_goal(i, brain, &foes, prey);
         }
         if !self.points.is_empty() && self.is_playing() {
-            (brain.role, brain.post) = self.control_post(i, brain);
+            let order = self.ordered_post(&self.tanks[i]).filter(|_| brain.obeys());
+            (brain.role, brain.post) = match order {
+                Some(k) => (self.post_role(k, &self.tanks[i]), Some(k)),
+                None => self.control_post(i, brain),
+            };
             return self.control_goal(i, brain, &foes);
         }
         brain.post = None;
@@ -496,6 +519,12 @@ impl Game {
                 if prey.is_some() {
                     brain.role = Role::Hunt;
                     return prey;
+                }
+                // Свои заметили врага неподалёку — окружаем вместе.
+                let told = self.reported_foe(&self.tanks[i], 24).filter(|_| brain.obeys());
+                if told.is_some() {
+                    brain.role = Role::Hunt;
+                    return told;
                 }
                 if let Some(goal) = self.group_goal(i, persona) {
                     brain.role = Role::Group;
@@ -655,14 +684,20 @@ impl Game {
                 let ahead = distance(c, enemy_home) < distance(mine.pos, enemy_home);
                 Some(tile_of(if mine.carrier.is_some() && ahead { enemy_home } else { mine.pos }))
             }
-            Role::Escort => Some(tile_of(if distance(c, theirs.pos) > 18 { theirs.pos } else { home })),
+            Role::Escort => {
+                // Едем впереди флагоносца, но базу не занимаем: ему там сдавать.
+                if distance(c, theirs.pos) > 30 && distance(theirs.pos, home) > 8 * TILE {
+                    return Some(tile_of(theirs.pos));
+                }
+                let around = |g: &Point| (3..=9).contains(&distance(*g, tile_of(home)));
+                brain.goal.filter(around).or_else(|| self.guard_spot(tile_of(home)))
+            }
             Role::Defend => {
                 if foes.iter().any(|f| Some(f.id) == brain.target && distance(f.pos, home) < 80) {
                     return prey;
                 }
-                let post = |g: &Point| distance(*g, tile_of(home)) <= 14;
-                let keep = brain.goal.filter(post);
-                keep.or_else(|| self.cover_goal(tile_of(home), 6))
+                let post = |g: &Point| (2..=14).contains(&distance(*g, tile_of(home)));
+                brain.goal.filter(post).or_else(|| self.guard_spot(tile_of(home)))
             }
             _ => Some(tile_of(theirs.pos)),
         }
@@ -711,13 +746,17 @@ impl Game {
             }
             (cost, (me.id as usize + n) % self.points.len())
         });
-        let Some((n, p)) = choice else { return (Role::Hunt, None) };
-        let role = match (p.owner == own, p.shaken()) {
+        choice.map_or((Role::Hunt, None), |(n, _)| (self.post_role(n, me), Some(n)))
+    }
+
+    /// Что делать на точке `k`.
+    fn post_role(&self, k: usize, me: &Tank) -> Role {
+        let p = &self.points[k];
+        match (p.owner == me.team.index(), p.shaken()) {
             (true, true) => Role::Intercept,
             (true, false) => Role::Defend,
             _ => Role::Capture,
-        };
-        (role, Some(n))
+        }
     }
 
     fn control_goal(&mut self, i: usize, brain: &BotBrain, foes: &[Foe]) -> Option<Point> {
@@ -816,6 +855,12 @@ impl Game {
         let tries: Vec<Point> =
             (0..n).map(|_| (x + self.rng.gen_range(-r..=r), y + self.rng.gen_range(-r..=r))).collect();
         tries.into_iter().filter(|p| self.map.reachable(p.0, p.1)).max_by_key(|p| score(self, *p))
+    }
+
+    /// Место у базы, но не на ней: флагоносцу нужно подъехать.
+    fn guard_spot(&mut self, home: Point) -> Option<Point> {
+        let spots: Vec<Point> = (0..6).filter_map(|_| self.cover_goal(home, 5)).collect();
+        spots.into_iter().find(|p| distance(*p, home) >= 3)
     }
 
     /// Место для засады: кусты с хорошим обстрелом.

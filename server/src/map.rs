@@ -6,6 +6,8 @@ use rand::Rng;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+type Cell = (i32, i32);
+
 pub struct Map {
     name: String,
     pub w: i32,
@@ -152,27 +154,55 @@ impl Map {
         self.tiles.iter().zip(reach).all(|(t, r)| r || matches!(t, Tile::Steel | Tile::Water))
     }
 
-    /// Соседние узлы (клетка, уровень): по земле, по пандусу и через портал.
-    /// Дороги двусторонние, поэтому годятся и для поиска от цели.
-    fn neighbours(&self, i: usize, up: bool) -> impl Iterator<Item = (usize, bool)> + '_ {
-        let (x, y) = (i as i32 % self.w, i as i32 / self.w);
-        let near = [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().filter_map(move |(dx, dy)| {
-            let to = (x + dx, y + dy);
-            self.index(to.0, to.1).filter(|_| self.joined((x, y), to, up)).map(|j| (j, up))
-        });
-        let ramp = (self.tiles[i] == Tile::Ramp).then_some((i, !up));
-        let portal = self.portals.iter().filter(move |p| p.0 == i);
-        near.chain(ramp).chain(portal.map(|p| (p.1, self.high.get(p.1) == Some(&true))))
+    /// Первая клетка кратчайшего пути; кирпич проходим, но «дорогой». `up` —
+    /// уровень, на котором стоим сейчас. Это всегда соседняя клетка: в портал
+    /// тоже въезжают.
+    pub fn next_step(&self, from: Cell, up: bool, to: Cell) -> Option<Cell> {
+        self.next_step_around(from, up, to, &[])
     }
 
-    /// Первая клетка кратчайшего пути; кирпич проходим, но «дорогой». `up` —
-    /// уровень, на котором стоим сейчас.
-    pub fn next_step(&self, from: (i32, i32), up: bool, to: (i32, i32)) -> Option<(i32, i32)> {
-        let (start, goal) = (self.index(from.0, from.1)?, self.index(to.0, to.1)?);
-        if start == goal {
+    /// То же, но клетки `busy` заняты: их лучше объехать.
+    pub fn next_step_around(&self, from: Cell, up: bool, to: Cell, busy: &[Cell]) -> Option<Cell> {
+        let start = self.index(from.0, from.1)?;
+        let dist = self.ways(to, busy, Some((start, up)))?;
+        self.follow(&dist, start, up).map(|(j, _)| (j as i32 % self.w, j as i32 / self.w))
+    }
+
+    /// Где и на каком уровне оказывается вышедший из портала `exit`.
+    fn landing(&self, exit: usize) -> (usize, bool) {
+        (exit, self.high.get(exit) == Some(&true))
+    }
+
+    /// Соседи без порталов: `(клетка, уровень)`.
+    fn beside(&self, i: usize, up: bool) -> impl Iterator<Item = (usize, bool)> + '_ {
+        let (x, y) = (i as i32 % self.w, i as i32 / self.w);
+        [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().filter_map(move |(dx, dy)| {
+            let to = (x + dx, y + dy);
+            self.index(to.0, to.1).filter(|_| self.joined((x, y), to, up)).map(|j| (j, up))
+        })
+    }
+
+    /// Самый дешёвый следующий шаг по расстояниям `dist`.
+    fn follow(&self, dist: &[[u32; 2]], at: usize, up: bool) -> Option<(usize, bool)> {
+        let cost = |(j, l): (usize, bool)| {
+            // Въехал в портал — оказался у второго.
+            let (j, l) = self.portals.iter().find(|p| p.0 == j).map_or((j, l), |p| self.landing(p.1));
+            dist[j][l as usize]
+        };
+        if dist[at][up as usize] == 0 {
             return None;
         }
-        // Ищем от цели к старту: тогда предок старта и есть нужный шаг.
+        // На пандусе открыты дороги обоих уровней.
+        let ramp = self.tiles[at] == Tile::Ramp;
+        let ways = [up, !up].into_iter().take(1 + ramp as usize).flat_map(|l| self.beside(at, l));
+        ways.min_by_key(|n| cost(*n)).filter(|n| cost(*n) != u32::MAX)
+    }
+
+    /// Цена дороги до `to` от каждой клетки и уровня; до `until` — и хватит.
+    fn ways(&self, to: Cell, busy: &[Cell], until: Option<(usize, bool)>) -> Option<Vec<[u32; 2]>> {
+        let goal = self.index(to.0, to.1)?;
+        let busy: Vec<usize> = busy.iter().filter_map(|c| self.index(c.0, c.1)).collect();
+        // Ищем от цели к старту, поэтому рёбра обратные.
         let mut dist = vec![[u32::MAX; 2]; self.tiles.len()];
         let mut heap = BinaryHeap::new();
         for level in [false, true].into_iter().filter(|l| self.supports(to, *l)) {
@@ -180,15 +210,23 @@ impl Map {
             heap.push(Reverse((0u32, goal, level)));
         }
         while let Some(Reverse((d, i, level))) = heap.pop() {
-            if (i, level) == (start, up) {
+            // Соседей старта к этому времени уже посчитали.
+            if until == Some((i, level)) {
                 break;
             }
             if d > dist[i][level as usize] {
                 continue;
             }
-            for (j, l) in self.neighbours(i, level) {
+            // Пройти портал насквозь нельзя: на нём стоит лишь тот, кто из него
+            // вышел, а значит, въехал во второй.
+            let twin = self.portals.iter().find(|p| p.0 == i).map(|p| p.1);
+            let entry = twin.unwrap_or(i);
+            let levels = [level, !level].into_iter().take(1 + twin.is_some() as usize);
+            let ramp = (self.tiles[i] == Tile::Ramp).then_some((i, !level));
+            for (j, l) in levels.flat_map(|l| self.beside(entry, l)).chain(ramp) {
+                let start = until.is_some_and(|u| u.0 == j);
                 let cost = match self.tiles[j] {
-                    t if !t.open() && j != start => continue,
+                    t if !t.open() && !start => continue,
                     _ if j == i => 0, // сменили уровень на пандусе
                     Tile::Brick => 24,
                     Tile::CrackedBrick => 12,
@@ -196,18 +234,14 @@ impl Map {
                     Tile::Road => 3,
                     _ => 4,
                 };
+                let cost = cost + if busy.contains(&j) { 30 } else { 0 };
                 if d + cost < dist[j][l as usize] {
                     dist[j][l as usize] = d + cost;
                     heap.push(Reverse((d + cost, j, l)));
                 }
             }
         }
-        // На пандусе открыты дороги обоих уровней.
-        let ramp = self.tiles[start] == Tile::Ramp;
-        let ways = [up, !up].into_iter().take(1 + ramp as usize);
-        let next = ways.flat_map(|l| self.neighbours(start, l)).filter(|(j, _)| *j != start);
-        let (best, level) = next.min_by_key(|&(j, l)| dist[j][l as usize])?;
-        (dist[best][level as usize] != u32::MAX).then_some((best as i32 % self.w, best as i32 / self.w))
+        Some(dist)
     }
 }
 

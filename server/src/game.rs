@@ -30,6 +30,8 @@ use calls::Call;
 pub mod gym;
 #[path = "neural.rs"]
 pub mod neural;
+#[path = "squad.rs"]
+mod squad;
 #[path = "terrain.rs"]
 mod terrain;
 
@@ -282,6 +284,8 @@ pub struct Game {
     /// Поставленные блоки, от старых к новым: чей и в какой клетке.
     built: Vec<(u32, usize)>,
     calls: Vec<Call>,
+    /// Планы ботов красных и синих.
+    plans: [squad::Plan; 2],
     flags: Vec<Flag>,
     points: Vec<ControlPoint>,
     /// Кому уже засчитан в рейтинг захват точки в этом раунде.
@@ -315,6 +319,7 @@ impl Game {
             pickups: vec![],
             built: vec![],
             calls: vec![],
+            plans: Default::default(),
             flags: vec![],
             points: vec![],
             credited: vec![],
@@ -588,6 +593,7 @@ impl Game {
         self.pickups.clear();
         self.built.clear();
         self.calls.clear();
+        self.plans = Default::default();
         self.flags.clear();
         if self.mode == Mode::Ctf {
             let bases = self.map.bases;
@@ -707,6 +713,7 @@ impl Game {
         }
 
         self.calls_tick();
+        self.squads_tick();
         for i in 0..self.tanks.len() {
             self.bot_think(i);
             self.tank_tick(i);

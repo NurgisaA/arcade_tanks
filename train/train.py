@@ -48,6 +48,18 @@ def matches(stage, n, skill="any"):
     if stage == "flag":
         # В основном флаг, а остальное — чтобы не забывалось.
         return matches("ctf", n, skill) + sum((matches(s, n // 8, skill) for s in ("duel", "team", "control", "royale")), [])
+    if stage == "mix":
+        # Сеть против сети и смешанные команды: в каждой и нейроботы, и обычные.
+        own = lambda mode, tanks, nets, **k: config(mode, tanks, nets, True, skill="hard", **k)
+        return [config(learners=2, split=True)] * (n // 16) + [solo()] * (n // 16) + \
+               [own("teams", 6, 6, size="medium")] * (n // 32) + [own("teams", 6, 2, size="medium")] * (n // 16) + \
+               [own("ctf", 8, 8, size="medium", secs=180)] * (n // 16) + \
+               [own("ctf", 8, 4, size="medium", secs=180)] * (n // 8) + \
+               [solo(mode="ctf", tanks=8, learners=4, size="medium", secs=180)] * (n // 8) + \
+               [own("control", 8, 8, size="medium", secs=180)] * (n // 32) + \
+               [own("control", 8, 4, size="medium", secs=180)] * (n // 16) + \
+               [solo(mode="control", tanks=8, learners=4, size="medium", secs=180)] * (n // 16) + \
+               [solo(mode="royale", tanks=10, learners=4, size="large")] * (n // 16)
     if stage == "all":
         return sum((matches(s, n // 4, skill) for s in ("duel", "team", "ctf", "control", "royale")), [])
     raise SystemExit(f"нет этапа {stage}")
@@ -132,6 +144,14 @@ EXAMS = {
 }
 
 
+def versus(net, foe, stages, n=200, seed=10**9):
+    """Сеть против другой сети: команды поровну, обычных ботов нет."""
+    def setup(s):
+        c = dict(EXAMS[s])
+        return config(**dict(c, tanks=c.get("tanks", 2), learners=c.get("tanks", 2), split=True))
+    return {s: exam(net, [setup(s)] * n, seed=seed, foe=foe) for s in stages if s != "royale"}
+
+
 def report(net, stages, n=200, skill="hard", seed=10**9):
     return {s: exam(net, [config(skill=skill, **EXAMS[s])] * n, seed=seed) for s in stages}
 
@@ -199,7 +219,9 @@ def play(a):
     split = env.configs[env.match, 3] == 1
     rank = np.array([np.sum(env.match[:k] == env.match[k]) for k in range(N)])
     ghost = torch.from_numpy(split & (rank % 2 == 1) & (env.match % 2 == 0)).to(DEV)
-    past = [{k: v.clone() for k, v in net.state_dict().items()}]
+    # Соперники из прошлого: сеть в начале прогона и те, что названы явно.
+    past = [{k: v.clone() for k, v in m.state_dict().items()} for m in [net] + [load(p) for p in a.rivals]]
+    fixed = len(past)
     old = Net().to(DEV); old.load_state_dict(past[0])
     grid = torch.zeros((T, N, *env.grid.shape[1:]), dtype=torch.uint8, device=DEV)
     facts = torch.zeros((T, N, env.facts_n), device=DEV)
@@ -229,6 +251,9 @@ def play(a):
                 env.step(act.cpu().numpy())
                 r = torch.from_numpy(env.gains).to(DEV)
                 reward[t] = (r * W).sum(1)
+                # Ничья — почти поражение, иначе две осторожные сети ждут друг друга.
+                even = (env.done == 2) & (env.gains[:, G["win"]] + env.gains[:, G["loss"]] == 0)
+                reward[t] -= a.draw * torch.from_numpy(even).to(DEV).float()
                 done[t] = torch.from_numpy(env.done > 0).to(DEV).float()
                 gains += env.gains * (env.alive[:, None] >= 0)
             g_, f_, live = look(env)
@@ -269,7 +294,7 @@ def play(a):
                 break  # слишком далеко ушли от того, кто собирал опыт
         if it % 25 == 0:
             past.append({k: v.clone() for k, v in net.state_dict().items()})
-            past = past[:1] + past[1:][-12:]
+            past = past[:fixed] + past[fixed:][-12:]
         old.load_state_dict(random.choice(past))
         if it % 10 == 0:
             s = torch.stack(stats).mean(0).tolist()
@@ -341,6 +366,8 @@ def main():
     p.add_argument("--gamma", type=float, default=0.99); p.add_argument("--lam", type=float, default=0.95)
     p.add_argument("--entropy", type=float, default=0.01); p.add_argument("--leash", type=float, default=0.1)
     p.add_argument("--exam-every", type=int, default=100); p.add_argument("--games", type=int, default=1000)
+    p.add_argument("--rivals", nargs="*", default=[], help="прошлые сети: соперники в обучении и на экзамене")
+    p.add_argument("--draw", type=float, default=0.0, help="штраф за ничью")
     p.add_argument("--skill", default="hard"); p.add_argument("--demos", type=Path)
     a = p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed); random.seed(a.seed)
@@ -354,6 +381,9 @@ def main():
         net = load(a.init)
         for s in a.stage.split(","):
             print(s, json.dumps(report(net, [s], a.games, a.skill, seed=2 * 10**9)[s]), flush=True)
+            for foe in a.rivals:
+                for r in versus(net, load(foe), [s], a.games).values():
+                    print(s, "против", foe, json.dumps(r), flush=True)
             if a.demos:
                 print("демо:", demos(net, s, a.demos, skill=a.skill), flush=True)
 
