@@ -3,6 +3,7 @@
 //! Кадр рисуется в точках, по 2×4 на знак, и ужимается в четвертинки (`▚`, `▘`
 //! и другие): два цвета и четыре точки на знак. Панели и подписи — текстом.
 
+use crate::dots;
 use crate::fog::{under_span, Fog};
 use crate::tiles::{self, mix, mul, rgb, step, v, V};
 use crate::world::{
@@ -33,6 +34,8 @@ const FLAT: i32 = 18;
 
 #[derive(Default)]
 pub struct Gfx {
+    /// Терминал рисует знаки по 2×4 точки.
+    pub fine: bool,
     /// У каждой полосы свои клетки, чтобы потоки не ждали друг друга.
     tiles: RefCell<[Tiles; BANDS]>,
     /// Память прошлого кадра: выделять её заново каждый раз долго.
@@ -85,14 +88,17 @@ impl Gfx {
         std::thread::scope(|threads| {
             for (i, (px, tiles)) in px.chunks_mut(band * w as usize).zip(tiles.iter_mut()).enumerate() {
                 let h = px.len() as i32 / w;
-                let mut img = Img { w, h, ts, ox, oy: oy + (i * band) as i32, px };
+                let mut img = Img { w, h, ts, ox, oy: oy + (i * band) as i32, fine: self.fine, px };
                 threads.spawn(move || img.scene(tiles, m, map, s, me));
             }
         });
         for row in 0..area.height {
             for col in 0..area.width {
                 let dot = (row as usize * 2 * w as usize + col as usize) * DOTS as usize;
-                let (symbol, ink, back) = shrink(quarters(&px[dot..], w as usize));
+                let (symbol, ink, back) = match self.fine {
+                    true => sharp(&px[dot..], w as usize),
+                    false => shrink(quarters(&px[dot..], w as usize)),
+                };
                 buf[(area.x + col, area.y + row)].set_symbol(symbol).set_fg(color(ink)).set_bg(color(back));
             }
         }
@@ -177,12 +183,68 @@ fn shrink(q: [[i32; 3]; 4]) -> (&'static str, Rgb, Rgb) {
     (symbol, rgb(mean(mask)), rgb(mean(!mask & 0b1111)))
 }
 
+/// Все точки знака по отдельности: делим их на светлые и тёмные там, где
+/// ошибка меньше.
+fn sharp(px: &[Rgb], w: usize) -> (&'static str, Rgb, Rgb) {
+    let dots: [[i32; 3]; 8] = std::array::from_fn(|i| px[i / 2 * w + i % 2].map(i32::from));
+    let spread = |k: usize| {
+        let line = dots.map(|c| c[k]);
+        line.iter().max().unwrap() - line.iter().min().unwrap()
+    };
+    let main = (0..3).max_by_key(|k| spread(*k)).unwrap();
+    let rgb = |c: [i32; 3]| c.map(|v| ((v + 2).min(255) & !3) as u8);
+    let mean = |mask: u8| {
+        let mut sum = [0; 3];
+        (0..8).filter(|i| mask >> i & 1 == 1).for_each(|i| (0..3).for_each(|k| sum[k] += dots[i][k]));
+        sum.map(|v| v / (mask.count_ones() as i32).max(1))
+    };
+    if spread(main) < FLAT {
+        let all = rgb(mean(255));
+        return ("▀", all, all);
+    }
+    let mut order: [usize; 8] = std::array::from_fn(|i| i);
+    order.sort_by_key(|i| dots[*i][main]);
+    let (mut mask, mut best) = (0, (i32::MAX, 0));
+    for i in &order[..7] {
+        mask |= 1u8 << i;
+        let (a, b) = (mean(mask), mean(!mask));
+        let miss = |i: usize| {
+            let near = if mask >> i & 1 == 1 { a } else { b };
+            (0..3).map(|k| (dots[i][k] - near[k]).pow(2)).sum::<i32>()
+        };
+        best = best.min(((0..8).map(miss).sum(), mask));
+    }
+    let mask = if dots::symbol(best.1).is_some() { best.1 } else { !best.1 };
+    (dots::symbol(mask).unwrap_or(" "), rgb(mean(mask)), rgb(mean(!mask)))
+}
+
 /// Танки 4×4, как `world::SPRITES`: 1 — гусеница, 2 — корпус, 3 — башня и ствол.
 const TINY: [[[u8; 4]; 4]; 3] = [
     [[3, 2, 2, 3], [1, 3, 3, 1], [1, 3, 3, 1], [1, 2, 2, 1]],
     [[0, 3, 3, 0], [1, 3, 3, 1], [1, 3, 3, 1], [1, 2, 2, 1]],
     [[0, 3, 3, 0], [1, 2, 2, 1], [1, 3, 3, 1], [1, 2, 2, 1]],
 ];
+
+/// Танки 8×8 для знаков 2×4, носом вверх; первые две строки — ствол перед танком.
+#[rustfmt::skip]
+const SMALL: [[&[u8; 8]; 10]; 3] = [
+    [b"........", b"........",
+     b"13322331", b"13322331", b"13322331", b"13333331", b"12333321", b"12333321", b"12222221", b"12222221"],
+    [b"........", b"...33...",
+     b"11233211", b"11233211", b"11233211", b"11333311", b"11333311", b"11333311", b"11222211", b"11222211"],
+    [b"...33...", b"...33...",
+     b"1..33..1", b"11.33.11", b"11233211", b"11233211", b"11333311", b"11333311", b"11222211", b"11222211"],
+];
+
+/// Какая точка рисунка 8×8 стоит на месте `i` при стороне клетки `n`.
+fn stretch(i: i32, n: i32) -> i32 {
+    match n {
+        // Расширяем корпус, а не гусеницы и ствол, чтобы танк остался ровным.
+        10 if (0..10).contains(&i) => [0, 1, 2, 2, 3, 4, 5, 5, 6, 7][i as usize],
+        10 if i >= 10 => 8,
+        _ => i,
+    }
+}
 
 /// Нарисованные клетки: место и время, для которого они верны.
 #[derive(Default)]
@@ -192,7 +254,7 @@ struct Tiles {
 }
 
 impl Tiles {
-    fn get(&mut self, map: &MapData, at: (i32, i32), ts: i32, tick: u32) -> &[Rgb] {
+    fn get(&mut self, map: &MapData, at: (i32, i32), ts: i32, fine: bool, tick: u32) -> &[Rgb] {
         if self.ts != ts {
             self.ts = ts;
             self.kept.clear();
@@ -200,9 +262,12 @@ impl Tiles {
         let time = if tiles::moving(map.tile(at.0, at.1)) { tick / 4 } else { 0 };
         let kept = self.kept.entry(at).or_insert((u32::MAX, vec![]));
         if kept.0 != time {
+            // В мелкой клетке дорога каждая точка, в крупной тонкие линии рябят.
+            // Грани стали мельче знака спутались бы: в нём только два цвета.
+            let detailed = fine && ts <= TILE * DOTS && map.tile(at.0, at.1) != Tile::Steel;
+            let grain = if detailed { ts } else { ts / DOTS };
             let k = |i: i32| (i as f32 + 0.5) / ts as f32;
-            let dot =
-                |i: i32| rgb(tiles::tile(map, at, (k(i % ts), k(i / ts)), ts / DOTS, time as f32 * 0.4));
+            let dot = |i: i32| rgb(tiles::tile(map, at, (k(i % ts), k(i / ts)), grain, time as f32 * 0.4));
             *kept = (time, (0..ts * ts).map(dot).collect());
         }
         &kept.1
@@ -233,6 +298,7 @@ struct Img<'a> {
     ts: i32,
     ox: i32,
     oy: i32,
+    fine: bool,
     px: &'a mut [Rgb],
 }
 
@@ -326,7 +392,7 @@ impl Img<'_> {
             self.oy.div_euclid(ts).max(0)..=((self.oy + self.h - 1).div_euclid(ts)).min(map.h as i32 - 1);
         for ty in rows {
             for tx in cols.clone() {
-                let tile = kept.get(map, (tx, ty), ts, s.tick);
+                let tile = kept.get(map, (tx, ty), ts, self.fine, s.tick);
                 let (x, y) = (tx * ts - self.ox, ty * ts - self.oy);
                 let (from, to) = ((-x).max(0), ts.min(self.w - x));
                 for row in (-y).max(0)..ts.min(self.h - y) {
@@ -532,7 +598,7 @@ impl Img<'_> {
         };
         let path = path / ts * back;
         let class = t.class;
-        let small = self.ts <= TILE * DOTS;
+        let (tight, fine) = (self.ts <= TILE * DOTS, self.fine);
         // Части танка: гусеницы, корпус, башня, стволы.
         let tracks = |x: f32, y: f32| slab((x.abs(), y), (0.375, 0.0), (0.125, 0.5), 0.0);
         let hull = |x: f32, y: f32| match class {
@@ -552,10 +618,15 @@ impl Img<'_> {
             Class::Sniper => slab((x, y), (0.0, -0.42), (0.1, 0.4), 0.0),
         };
         // В мелкой клетке — готовый рисунок 5×5 или 4×4: фигуры там расплываются.
-        let n = self.ts / DOTS;
+        let n = if self.fine { self.ts } else { self.ts / DOTS };
         let pixel = |x: f32, y: f32| {
             let whole = |v: f32| ((v + 0.5) * n as f32).floor() as i32;
             match (whole(x), whole(y)) {
+                (x, y) if fine => {
+                    let line = SMALL[class as usize].get((stretch(y, n) + 2) as usize);
+                    let dot = line.and_then(|l| l.get(stretch(x, n) as usize));
+                    dot.map_or(0, |d| d.saturating_sub(b'0'))
+                }
                 (x, -1) if class == Class::Sniper && (x == n / 2 || x == (n - 1) / 2) => 3,
                 (x @ 0..4, y @ 0..4) if n == 4 => TINY[class as usize][y as usize][x as usize],
                 (x, y) if (0..TILE).contains(&x) && (0..TILE).contains(&y) => {
@@ -565,7 +636,7 @@ impl Img<'_> {
             }
         };
         let outline = |x: f32, y: f32| {
-            if small {
+            if tight {
                 let r = 0.6 / n as f32;
                 let near = [(r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)];
                 let near = near.iter().any(|(dx, dy)| pixel(x + dx, y + dy) > 0);
@@ -583,6 +654,7 @@ impl Img<'_> {
                 _ => 1.0,
             }
         };
+        let cell_dots = self.ts;
         let solid = if t.ghost { 0.4 } else { 1.0 };
         // Тёмный контур и тень справа снизу отделяют танк от любой земли.
         self.paint(at, 1.0, |x, y| {
@@ -594,8 +666,9 @@ impl Img<'_> {
         let cover = |d: f32| (0.5 - d * ts).clamp(0.0, 1.0);
         self.paint(at, 0.85, |x, y| {
             let (a, b) = turn(x, y);
-            if small {
-                let link = ((b + path) * n as f32).rem_euclid(2.0) < 1.0;
+            if tight {
+                let rows = (cell_dots / DOTS) as f32;
+                let link = ((b + path) * rows).rem_euclid(2.0) < 1.0;
                 let c = match pixel(a, b) {
                     0 => return (body, 0.0),
                     1 => mul(body, if link { 0.32 } else { 0.55 }),
@@ -647,7 +720,7 @@ impl Img<'_> {
         };
         // Ровно в точках экрана: иначе полоска мажется на две строки.
         let (high, gap) = (DOTS as f32, 1.0);
-        let (left, y) = (x0 + 1.0, y0 - if small { 2.0 } else { 3.0 } * high);
+        let (left, y) = (x0 + 1.0, y0 - if tight { 2.0 } else { 3.0 } * high);
         let width = ts - 2.0;
         self.rect((left - gap, y), (width + 2.0 * gap, high), VOID, 0.75);
         for k in 0..max {
@@ -795,11 +868,14 @@ mod tests {
         let mut kept = Tiles::default();
         for ts in [6, 27, 50] {
             for i in 0..16 {
-                assert_eq!(kept.get(&map, (i % 4, i / 4), ts, i as u32 * 9).len(), (ts * ts) as usize);
+                assert_eq!(
+                    kept.get(&map, (i % 4, i / 4), ts, i % 2 == 0, i as u32 * 9).len(),
+                    (ts * ts) as usize
+                );
             }
         }
         let mut px = vec![VOID; 600];
-        let mut img = Img { w: 30, h: 20, ts: 27, ox: -5, oy: 9, px: &mut px };
+        let mut img = Img { w: 30, h: 20, ts: 27, ox: -5, oy: 9, fine: true, px: &mut px };
         for at in [(-40.0, -40.0), (0.0, 0.0), (29.0, 19.0), (500.0, 5.0)] {
             img.paint(at, 1.5, |_, _| ([255.0; 3], 0.5));
             img.glow(at, 2.0, [255; 3], 1.0);

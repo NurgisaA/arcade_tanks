@@ -2,6 +2,7 @@ mod app;
 mod controls;
 mod crew;
 mod demo;
+mod dots;
 mod fog;
 mod gfx;
 mod help;
@@ -40,6 +41,7 @@ const HELP: &str = "\
                                  игра с ботами без отдельного сервера
                tanks --demo [ФАЙЛ]
                                  запись боя; без имени — последняя скачанная
+               --plain-graphics  крупные точки, если вместо картинки видны квадратики
                --no-update-check не проверять новую версию на GitHub
                --version         показать версию
 
@@ -52,6 +54,7 @@ fn main() -> io::Result<()> {
     let mut auto = false;
     let mut want_solo = false;
     let mut updates = true;
+    let mut fine = dots::supported();
     let mut player = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -65,6 +68,7 @@ fn main() -> io::Result<()> {
                 return Ok(());
             }
             "--no-update-check" => updates = false,
+            "--plain-graphics" => fine = false,
             "--name" => profile.name = args.next().unwrap_or_default(),
             "--solo" => want_solo = true,
             "--demo" => {
@@ -124,6 +128,7 @@ fn main() -> io::Result<()> {
         let _ = execute!(stdout(), PushKeyboardEnhancementFlags(flags));
     }
     let mut app = App::new(profile, releases);
+    app.gfx.fine = fine;
     app.updates = updates.then(update::check);
     if auto && protocol::valid_name(&app.profile.name) {
         app.connecting = Some(app.profile.address.clone());

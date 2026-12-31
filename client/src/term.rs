@@ -2,6 +2,7 @@
 //! сменился один, а у поля боя цвета — это почти весь поток. Здесь шлётся только
 //! разница; картинка та же, данных примерно на треть меньше.
 
+use crate::dots;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
@@ -10,18 +11,15 @@ use std::io::{self, Write};
 
 pub struct Lean<W: Write>(pub CrosstermBackend<W>);
 
-/// Пары знаков, где чернила и фон поменялись местами.
+/// Знаки, которыми рисуются четвертинки, и обратные им.
+#[cfg(test)]
 const PAIRS: [(&str, &str); 7] =
     [("▀", "▄"), ("▌", "▐"), ("▚", "▞"), ("▘", "▟"), ("▝", "▙"), ("▖", "▜"), ("▗", "▛")];
 
-fn inverse(symbol: &str) -> Option<&'static str> {
-    PAIRS.iter().find(|(a, _)| *a == symbol).map(|(_, b)| *b)
-}
-
-/// «Пиксельная» клетка: два цвета без текста. Поле рисует только первыми из пар.
+/// «Пиксельная» клетка: два цвета без текста.
 fn is_pixels(c: &Cell) -> bool {
     let plain = |c| matches!(c, Color::Rgb(..) | Color::Indexed(_));
-    inverse(c.symbol()).is_some() && c.modifier.is_empty() && plain(c.fg) && plain(c.bg)
+    dots::inverse(c.symbol()).is_some() && c.modifier.is_empty() && plain(c.fg) && plain(c.bg)
 }
 
 /// Команда смены цвета: `kind` 38 — чернила, 48 — фон.
@@ -51,10 +49,10 @@ fn encode(cells: &[(u16, u16, &Cell)]) -> Vec<u8> {
         let (a, b, symbol) = match () {
             _ if top == bottom && top == ink => (ink, back, "█"),
             _ if top == bottom => (ink, bottom, " "),
-            _ if changes(bottom, top) < changes(top, bottom) => {
-                (bottom, top, inverse(cell.symbol()).unwrap_or(" "))
-            }
-            _ => (top, bottom, cell.symbol()),
+            _ => match dots::inverse(cell.symbol()) {
+                Some(Ok(other)) if changes(bottom, top) < changes(top, bottom) => (bottom, top, other),
+                _ => (top, bottom, cell.symbol()),
+            },
         };
         if let Some(c) = a.filter(|_| a != ink) {
             paint(&mut out, 38, c);
