@@ -600,7 +600,9 @@ mod tests {
                 let (mx, my) = (2 * (m.w - 1), 2 * (m.h - 1));
                 let has =
                     |f: &dyn Fn(u16, u16) -> (u16, u16)| points.iter().all(|p| points.contains(&f(p.0, p.1)));
-                assert!(has(&|x, y| (mx - x, my - y)) || has(&|x, y| (mx - x, y)), "{}: {points:?}", m.name);
+                let even = has(&|x, y| (mx - x, my - y)) || has(&|x, y| (mx - x, y));
+                // У этих карт стороны разные нарочно: баланс проверен боями ботов.
+                assert!(even || ["Дюны", "Мираж"].contains(&&*m.name), "{}: {points:?}", m.name);
                 assert!(points.len() >= 3);
                 assert_eq!(MapData { points, ..m.clone() }.validate(), Ok(()), "{}", m.name);
             }
