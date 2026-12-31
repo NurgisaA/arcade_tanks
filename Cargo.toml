@@ -5,7 +5,7 @@ members = ["protocol", "server", "client", "update", "train/gym"]
 default-members = ["protocol", "server", "client", "update"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 
 [workspace.dependencies]

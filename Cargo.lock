@@ -948,7 +948,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "postcard",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "tanks-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "protocol",
  "ratatui",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "tanks-gym"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "protocol",
  "tanks-server",
@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "tanks-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "protocol",
  "rand",
@@ -1529,7 +1529,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "update"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "ureq",
