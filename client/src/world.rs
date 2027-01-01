@@ -217,7 +217,7 @@ fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
                 shade([196, 98, 56], 0.9 + (n % 5) as f32 * 0.05)
             }
         }
-        Tile::Steel => match (lx, ly) {
+        Tile::Steel | Tile::Heavy => match (lx, ly) {
             (0, _) | (_, 0) => [200, 208, 220],
             (a, b) if a == ts - 1 || b == ts - 1 => [88, 96, 110],
             (2, 2) => [220, 228, 240],
@@ -422,6 +422,7 @@ pub fn icon(what: Icon, ts: i32, tick: u32) -> Vec<Line<'static>> {
                 ghost: false,
                 hp: 0,
                 shield: false,
+                idle: IDLE,
                 protected: false,
             };
             // Ниже на пиксель: у снайпера ствол длиннее танка.
@@ -479,9 +480,9 @@ pub fn sprite(class: Class, dir: Dir, x: i32, y: i32, ts: i32) -> u8 {
         Dir::Right => (y, n - x),
     };
     if ts == FAR {
-        FAR_SPRITES[class as usize][sy as usize][sx as usize]
+        FAR_SPRITES[crate::gfx::look(class)][sy as usize][sx as usize]
     } else {
-        SPRITES[class as usize][sy as usize][sx as usize]
+        SPRITES[crate::gfx::look(class)][sy as usize][sx as usize]
     }
 }
 
@@ -881,6 +882,8 @@ pub fn fx_look(kind: FxKind) -> (f32, f32, Rgb) {
         FxKind::Hit => (2.0, 0.18, [255, 220, 120]),
         FxKind::Explosion => (8.0, 0.5, [255, 130, 40]),
         FxKind::Pickup => (6.0, 0.35, [120, 255, 200]),
+        FxKind::Blast => (7.0, 0.25, [255, 160, 60]),
+        FxKind::Arc(..) | FxKind::Beam(..) => (2.0, 0.2, [90, 230, 255]),
     }
 }
 

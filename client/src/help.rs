@@ -89,6 +89,7 @@ fn gun_about(c: Class) -> String {
     match c {
         Class::Assault => format!("{} выстрелов до перегрева, остывает в паузах", s.burst),
         Class::Medium => format!("Обойма {}, перезарядка {:.1} с", s.burst, secs(s.refill)),
+        Class::Mechanic => "Бьёт током вплотную без прицела, чинит своих".into(),
         Class::Sniper => format!("Выстрел раз в {:.1} с", secs(s.cooldown)),
     }
 }

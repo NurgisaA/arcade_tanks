@@ -904,9 +904,26 @@ function hud(s) {
   match.hud = key;
 
   const pips = (n, on) => Array.from({ length: n }, (_, i) => el('i', { className: i < on ? 'on' : '' }));
-  $('hp').classList.toggle('low', you.hp === 1);
-  $('hp').replaceChildren(...pips(cls.hp, you.hp), you.shield ? el('b', { textContent: 'щит' }) : '');
-  $('gun').replaceChildren(...(you.gun.wait ? [span(`перезарядка ${(you.gun.wait / 10).toFixed(1)} с`)] : pips(cls.burst, you.gun.left)));
+  const gauge = (full, kind) => {
+    const box = el('div', { className: `gauge ${kind}` }, el('i'));
+    box.firstChild.style.setProperty('--full', `${Math.round(100 * full)}%`);
+    return box;
+  };
+  const armor = Array.from({ length: cls.hp / about.unit }, (_, n) => {
+    const i = el('i');
+    i.style.setProperty('--full', `${100 * Math.min(1, Math.max(0, you.hp / about.unit - n))}%`);
+    return i;
+  });
+  $('hp').classList.toggle('low', you.hp <= about.unit);
+  $('hp').replaceChildren(...armor, you.shield ? el('b', { textContent: 'щит' }) : '');
+  const wait = `${(you.gun.wait / 10).toFixed(1)} с`;
+  $('gun').replaceChildren(...{
+    // Пулемёт: жар ствола. Рельсотрон: заряд. Гаубица: снаряды в обойме.
+    Assault: () => (you.gun.wait ? [gauge(1, 'hot'), span(`перегрев ${wait}`)] : [gauge(1 - you.gun.left / cls.burst, '')]),
+    Mechanic: () => [gauge(you.gun.wait ? 0 : you.gun.left / cls.burst, 'charge'), you.gun.wait ? span(`зарядка ${wait}`) : ''],
+    Sniper: () => [gauge(1 - Math.min(1, you.gun.wait / 10 / cls.reload), 'charge'), you.gun.wait ? span(wait) : ''],
+    Medium: () => (you.gun.wait ? [span(`перезарядка ${wait}`)] : pips(cls.burst, you.gun.left)),
+  }[you.class]());
   $('stock').textContent = `${cls.title}, блоков ${you.blocks}`;
   $('effects').replaceChildren(...you.effects.map(([kind, left]) => span(`${title('pickups', kind)} ${left} с`)));
 
@@ -940,6 +957,16 @@ function hud(s) {
   $('middle').textContent = text;
 }
 
+const CHARGE = () => about.classes.find((c) => c.id === 'Sniper').reload * 30;
+// Насколько раскалён свой пулемёт, 0–1.
+const heat = (you) => (you.class !== 'Assault' ? 0
+  : you.gun.wait ? 1 : 1 - you.gun.left / about.classes.find((c) => c.id === 'Assault').burst);
+
+// Что лежит поверх поля: там стрелок к дальним целям не видно.
+const OVER = ['me', 'top', 'b-start', 'b-pause', 't-menu', 'minimap', 'watch', 'calls-keys', 'bar', 'stick', 'fire', 'build'];
+const covers = () => OVER.map((id) => $(id).getBoundingClientRect()).filter((r) => r.width && r.height)
+  .map((r) => [r.left, r.top, r.right, r.bottom].map((v) => v * field.dpr));
+
 function tick() {
   requestAnimationFrame(tick);
   if (!match?.map) return;
@@ -951,7 +978,11 @@ function tick() {
   if (match.watch) watchCamera(frame, dt);
   for (const [id, c] of match.calls) if (now - c.at > 6) match.calls.delete(id);
   for (const [id, r] of match.reactions) if (now - r.at > 3) match.reactions.delete(id);
-  const state = { me: app.id, now, roster: match.roster, calls: match.calls, reactions: match.reactions, hp, watch: match.watch, free: match.watch && match.watchCam?.follow === null };
+  const state = { me: app.id, now, roster: match.roster, calls: match.calls, reactions: match.reactions, hp, unit: about.unit, charge: CHARGE(), heat: heat(frame.snap.you), watch: match.watch, free: match.watch && match.watchCam?.follow === null };
+  if (now - (match.measured ?? 0) > 0.5) {
+    match.measured = now;
+    field.covers = covers();
+  }
   field.draw(frame, state, dt);
   if (!$('minimap').hidden) field.minimap($('minimap'), frame, state);
   hud(frame.snap);

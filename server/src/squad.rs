@@ -72,7 +72,7 @@ impl Game {
                     ways.sort();
                     let near: i32 = ways.iter().take(3).sum();
                     let keep = if plan.focus == Some(s.id) { 12 } else { 0 };
-                    near + 4 * self.get(s.id).map_or(0, |t| t.hp as i32) - keep
+                    near + 4 * self.get(s.id).map_or(0, |t| t.health() as i32) - keep
                 };
                 plan.focus = plan.seen.iter().min_by_key(cost).map(|s| s.id);
             }

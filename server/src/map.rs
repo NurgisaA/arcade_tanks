@@ -237,6 +237,7 @@ impl Map {
                     _ if j == i => 0, // сменили уровень на пандусе
                     Tile::Brick => 24,
                     Tile::CrackedBrick => 12,
+                    Tile::Heavy => 48,
                     Tile::Mud => 7,
                     Tile::Road => 3,
                     _ => 4,

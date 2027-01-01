@@ -219,6 +219,15 @@ fn sharp(px: &[Rgb], w: usize) -> (&'static str, Rgb, Rgb) {
 }
 
 /// Танки 4×4, как `world::SPRITES`: 1 — гусеница, 2 — корпус, 3 — башня и ствол.
+/// Своего рисунка у механика в терминале нет.
+pub fn look(class: Class) -> usize {
+    if class == Class::Mechanic {
+        Class::Medium as usize
+    } else {
+        class as usize
+    }
+}
+
 const TINY: [[[u8; 4]; 4]; 3] = [
     [[3, 2, 2, 3], [1, 3, 3, 1], [1, 3, 3, 1], [1, 2, 2, 1]],
     [[0, 3, 3, 0], [1, 3, 3, 1], [1, 3, 3, 1], [1, 2, 2, 1]],
@@ -605,16 +614,16 @@ impl Img<'_> {
             // У снайпера нос сужается.
             Class::Sniper => slab((x * (1.0 + 0.5 * (0.1 - y).max(0.0)), y), (0.0, 0.03), (0.3, 0.44), 0.06),
             Class::Assault => slab((x, y), (0.0, 0.0), (0.31, 0.47), 0.03),
-            Class::Medium => slab((x, y), (0.0, 0.02), (0.31, 0.45), 0.12),
+            Class::Medium | Class::Mechanic => slab((x, y), (0.0, 0.02), (0.31, 0.45), 0.12),
         };
         let turret = |x: f32, y: f32| match class {
             Class::Assault => slab((x, y), (0.0, 0.1), (0.19, 0.19), 0.0),
-            Class::Medium => x.hypot(y - 0.06) - 0.21,
+            Class::Medium | Class::Mechanic => x.hypot(y - 0.06) - 0.21,
             Class::Sniper => slab((x, y), (0.0, 0.14), (0.16, 0.19), 0.03),
         };
         let barrel = |x: f32, y: f32| match class {
             Class::Assault => slab((x.abs(), y), (0.1875, -0.3), (0.0625, 0.24), 0.0),
-            Class::Medium => slab((x, y), (0.0, -0.34), (0.11, 0.24), 0.0),
+            Class::Medium | Class::Mechanic => slab((x, y), (0.0, -0.34), (0.11, 0.24), 0.0),
             Class::Sniper => slab((x, y), (0.0, -0.42), (0.1, 0.4), 0.0),
         };
         // В мелкой клетке — готовый рисунок 5×5 или 4×4: фигуры там расплываются.
@@ -623,12 +632,12 @@ impl Img<'_> {
             let whole = |v: f32| ((v + 0.5) * n as f32).floor() as i32;
             match (whole(x), whole(y)) {
                 (x, y) if fine => {
-                    let line = SMALL[class as usize].get((stretch(y, n) + 2) as usize);
+                    let line = SMALL[look(class)].get((stretch(y, n) + 2) as usize);
                     let dot = line.and_then(|l| l.get(stretch(x, n) as usize));
                     dot.map_or(0, |d| d.saturating_sub(b'0'))
                 }
                 (x, -1) if class == Class::Sniper && (x == n / 2 || x == (n - 1) / 2) => 3,
-                (x @ 0..4, y @ 0..4) if n == 4 => TINY[class as usize][y as usize][x as usize],
+                (x @ 0..4, y @ 0..4) if n == 4 => TINY[look(class)][y as usize][x as usize],
                 (x, y) if (0..TILE).contains(&x) && (0..TILE).contains(&y) => {
                     sprite(class, Dir::Up, x, y, TILE)
                 }

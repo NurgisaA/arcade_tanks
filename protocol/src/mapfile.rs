@@ -600,7 +600,14 @@ mod tests {
                 let (mx, my) = (2 * (m.w - 1), 2 * (m.h - 1));
                 let has =
                     |f: &dyn Fn(u16, u16) -> (u16, u16)| points.iter().all(|p| points.contains(&f(p.0, p.1)));
-                assert!(has(&|x, y| (mx - x, my - y)) || has(&|x, y| (mx - x, y)), "{}: {points:?}", m.name);
+                // Свою карту игрок вправе сделать и несимметричной.
+                let (w, h) = (m.w as i32, m.h as i32);
+                let like = |f: &dyn Fn(i32, i32) -> (i32, i32)| {
+                    (0..w * h).all(|k| m.tile(k % w, k / w) == m.tile(f(k % w, k / w).0, f(k % w, k / w).1))
+                };
+                let even = like(&|x, y| (w - 1 - x, h - 1 - y)) || like(&|x, y| (w - 1 - x, y));
+                let fair = has(&|x, y| (mx - x, my - y)) || has(&|x, y| (mx - x, y));
+                assert!(fair || !even, "{}: {points:?}", m.name);
                 assert!(points.len() >= 3);
                 assert_eq!(MapData { points, ..m.clone() }.validate(), Ok(()), "{}", m.name);
             }

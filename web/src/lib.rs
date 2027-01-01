@@ -60,11 +60,11 @@ fn about() -> Value {
     let class = |c: Class| {
         let s = c.stats();
         json!({"id": c, "title": c.title(), "about": c.about(), "hp": s.hp, "burst": s.burst, "range": s.range,
-            "speed": s.speed, "damage": s.damage, "view": s.view})
+            "speed": s.speed, "reload": s.refill as f32 / TICK_RATE as f32, "damage": s.damage, "view": s.view})
     };
     json!({
         "version": VERSION,
-        "tile": TILE,
+        "tile": TILE, "unit": UNIT,
         "point_radius": POINT_RADIUS,
         "max_name": MAX_NAME, "max_chat": MAX_CHAT, "max_room": MAX_ROOM_NAME, "max_fill": MAX_FILL, "max_seats": MAX_SEATS,
         "loot": Loot::ALL.map(|l| json!({"id": l, "title": l.title()})),

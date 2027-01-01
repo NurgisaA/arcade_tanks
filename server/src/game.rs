@@ -8,6 +8,7 @@ use protocol::motion::Ground;
 use protocol::sight::{Eye, Flight};
 use protocol::*;
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 // Дочерний модуль: ботам нужны внутренности симуляции, остальному серверу — нет.
@@ -51,6 +52,12 @@ const RESUME: u32 = 3 * SEC;
 /// Дольше пауза не стоит, даже если про неё забыли.
 const PAUSE: u32 = 120 * SEC;
 const FINISHED: u32 = 10 * SEC;
+/// Сколько урона держит усиление, прежде чем останется обычный кирпич.
+const HEAVY: u8 = 3 * UNIT;
+/// Пули пулемёта разлетаются вбок не дальше стольких пикселей.
+const SPREAD: i32 = 1;
+/// На столько пикселей рельсотрон доводит луч до врага, задевшего линию краем.
+const GUIDE: i32 = 1;
 const FLAG_RETURN: u32 = 20 * SEC;
 const MAX_PICKUPS: usize = 8;
 
@@ -121,6 +128,8 @@ pub enum Event {
 #[derive(Clone, Copy, Default)]
 struct Tally {
     dealt: u16,
+    /// Сколько прочности вернул своим.
+    healed: u16,
     taken: u16,
     picked: u16,
     returned: u16,
@@ -140,13 +149,21 @@ fn tank_view(t: &Tank) -> TankView {
         class: t.class,
         ghost: t.has(PickupKind::Ghost) && t.reveal == 0,
         hp: t.hp,
-        shield: t.shield,
+        shield: t.shield > 0,
+        idle: t.gun.idle.min(IDLE as u32) as u8,
         protected: t.protection > 0,
     }
 }
 
 fn bullet_view(b: &Bullet) -> BulletView {
-    BulletView { x: b.x as i16, y: b.y as i16, dir: b.dir, team: b.team, heavy: b.pierce || b.damage > 1 }
+    BulletView {
+        x: b.x as i16,
+        y: b.y as i16,
+        dir: b.dir,
+        team: b.team,
+        class: b.class,
+        heavy: b.pierce || b.damage > b.class.stats().damage,
+    }
 }
 
 fn pickup_view(p: &Pickup) -> PickupView {
@@ -158,6 +175,8 @@ struct Tank {
     name: String,
     bot: Option<BotBrain>,
     team: Team,
+    /// Сотые доли прочности, накопленные за урон врагам.
+    drained: u16,
     class: Class,
     /// Выбранный игроком класс; применяется в `spawn`, чтобы сменой класса
     /// нельзя было вылечиться посреди боя.
@@ -177,7 +196,8 @@ struct Tank {
     // Состояние.
     alive: bool,
     hp: u8,
-    shield: bool,
+    /// Сколько урона ещё примет щит: одно обычное попадание или три пули.
+    shield: u8,
     /// Сколько тактов осталось каждому усилению (индекс — `PickupKind`).
     effects: [u32; PickupKind::ALL.len()],
     cooldown: u32,
@@ -226,16 +246,25 @@ impl Tank {
     fn wants(&self, kind: PickupKind) -> bool {
         match kind {
             PickupKind::Repair => self.hp < self.class.stats().hp,
-            PickupKind::Shield => !self.shield,
-            PickupKind::Supplies => self.kit.blocks < fort::STOCK_MAX,
+            PickupKind::Shield => self.shield == 0,
+            PickupKind::Supplies => self.kit.blocks < fort::limits(self.class).max,
             _ => true,
         }
+    }
+    /// Прочность в крупных единицах: по ней решают боты.
+    fn health(&self) -> u8 {
+        self.hp.div_ceil(UNIT)
     }
     fn center(&self) -> (i32, i32) {
         (self.x + TANK / 2, self.y + TANK / 2)
     }
     fn covers(&self, x: i32, y: i32) -> bool {
         (self.x..self.x + TANK).contains(&x) && (self.y..self.y + TANK).contains(&y)
+    }
+    /// Луч прошёл в `GUIDE` от борта: рельсотрон это прощает.
+    fn grazed(&self, b: &Bullet) -> bool {
+        let (dx, dy) = b.dir.delta();
+        self.covers(b.x + dy * GUIDE, b.y + dx * GUIDE) || self.covers(b.x - dy * GUIDE, b.y - dx * GUIDE)
     }
     fn overlaps(&self, x: i32, y: i32) -> bool {
         (self.x - x).abs() < TANK && (self.y - y).abs() < TANK
@@ -255,6 +284,9 @@ struct Bullet {
     dir: Dir,
     owner: u32,
     team: Team,
+    class: Class,
+    /// Где был в начале такта.
+    from: (i32, i32),
     damage: u8,
     pierce: bool,
     speed: i32,
@@ -311,6 +343,8 @@ pub struct Game {
     pickups: Vec<Pickup>,
     /// Поставленные блоки, от старых к новым: чей и в какой клетке.
     built: Vec<(u32, usize)>,
+    /// Урон кирпичу, которого ещё не хватило на трещину или пролом.
+    wear: HashMap<usize, u8>,
     calls: Vec<Call>,
     /// Планы ботов красных и синих.
     plans: [squad::Plan; 2],
@@ -349,6 +383,7 @@ impl Game {
             bullets: vec![],
             pickups: vec![],
             built: vec![],
+            wear: HashMap::new(),
             calls: vec![],
             plans: Default::default(),
             flags: vec![],
@@ -567,7 +602,7 @@ impl Game {
             trigger: false,
             alive: false,
             hp: 0,
-            shield: false,
+            shield: 0,
             effects: Default::default(),
             cooldown: 0,
             gun: gun::Gun::new(class),
@@ -576,10 +611,11 @@ impl Game {
             respawn: 0,
             ported: false,
             mend: 0,
+            drained: 0,
             up: false,
             struck: None,
             away: None,
-            kit: Kit::new(self.mode),
+            kit: Kit::new(self.mode, class),
             watching: None,
             kills: 0,
             deaths: 0,
@@ -725,7 +761,7 @@ impl Game {
             t.alive = false;
             t.in_round = true;
             (t.tally, t.fell) = (Tally::default(), None);
-            t.kit = Kit::new(self.mode);
+            t.kit = Kit::new(self.mode, t.next_class);
             t.watching = None;
         }
         self.new_map();
@@ -787,9 +823,13 @@ impl Game {
             self.tank_tick(i);
         }
         let fastest = self.bullets.iter().map(|b| b.speed).max().unwrap_or(0);
+        self.bullets.iter_mut().for_each(|b| b.from = (b.x, b.y));
         for k in 0..fastest {
             self.bullets_step(k);
         }
+        let bullets = std::mem::take(&mut self.bullets);
+        bullets.iter().for_each(|b| self.beam(b));
+        self.bullets = bullets;
         self.pickups_tick();
         self.flags_tick();
         self.points_tick();
@@ -873,11 +913,12 @@ impl Game {
         (t.x, t.y, t.acc) = (x, y, 0);
         t.dir = if team == Team::Blue { Dir::Left } else { Dir::Right };
         t.class = t.next_class;
-        (t.alive, t.hp, t.shield) = (true, t.class.stats().hp, false);
+        (t.alive, t.hp, t.shield) = (true, t.class.stats().hp, 0);
         (t.turn, t.trigger) = (None, false);
         t.effects = Default::default();
         (t.cooldown, t.reveal, t.respawn) = (0, 0, 0);
         t.gun = gun::Gun::new(t.class);
+        t.drained = 0;
         t.protection = PROTECTION;
         self.roster_dirty = true;
     }
@@ -924,21 +965,31 @@ impl Game {
         }
         self.terrain_tick(i);
 
+        let aside = self.rng.gen_range(-SPREAD..=SPREAD);
         let t = &mut self.tanks[i];
         let trigger = std::mem::take(&mut t.trigger);
-        if (t.fire || trigger) && t.ready_in() == 0 {
+        let wants = (t.fire || trigger) && t.ready_in() == 0;
+        if t.class == Class::Mechanic {
+            if wants {
+                self.zap(i, rapid);
+            }
+        } else if wants {
             t.cooldown = if rapid { stats.cooldown / 2 } else { stats.cooldown };
             t.gun.shoot();
             t.protection = 0; // стрелять под неуязвимостью нельзя
             t.reveal = REVEAL;
             t.tally.shots += 1;
             let ((cx, cy), (dx, dy)) = (t.center(), t.dir.delta());
+            let aside = if t.class == Class::Assault { aside } else { 0 };
+            let (cx, cy) = (cx + dy.abs() * aside, cy + dx.abs() * aside);
             self.bullets.push(Bullet {
                 x: cx + dx * 2,
                 y: cy + dy * 2,
                 dir: t.dir,
                 owner: t.id,
                 team: t.team,
+                class: t.class,
+                from: (cx + dx * 2, cy + dy * 2),
                 damage: if t.has(PickupKind::Power) { stats.damage * 2 } else { stats.damage },
                 pierce: t.has(PickupKind::Pierce),
                 speed: stats.bullet_speed,
@@ -946,6 +997,92 @@ impl Game {
                 flight: Flight::new((cx, cy), t.up),
                 gone: false,
             });
+        }
+    }
+
+    /// Кого достаёт разряд в передней половине круга: врага прямо по курсу, а нет
+    /// такого — ближайшего, и самого побитого из своих.
+    fn zap_targets(&self, i: usize) -> (Option<usize>, Option<usize>) {
+        let me = &self.tanks[i];
+        let (x, y) = me.center();
+        let far = |t: &Tank| (t.center().0 - x).pow(2) + (t.center().1 - y).pow(2);
+        let (fx, fy) = me.dir.delta();
+        let ahead = |t: &Tank| (t.center().0 - x) * fx + (t.center().1 - y) * fy >= 0;
+        let aside = |t: &Tank| ((t.center().0 - x) * fy).abs() + ((t.center().1 - y) * fx).abs();
+        let near: Vec<usize> = (0..self.tanks.len())
+            .filter(|k| {
+                let t = &self.tanks[*k];
+                *k != i && t.alive && ahead(t) && far(t) <= me.class.stats().range.pow(2)
+            })
+            .filter(|k| {
+                let t = &self.tanks[*k];
+                let open = sight::sight(&self.map, ((x, y), me.up), (t.center(), t.up));
+                open || me.has(PickupKind::Pierce)
+            })
+            .collect();
+        let enemy = |k: &usize| self.tanks[*k].enemy_of(me.id, me.team);
+        let foe = |k: &usize| enemy(k) && self.tanks[*k].protection == 0 && self.sees(me, &self.tanks[*k]);
+        let hurt = |k: &usize| !enemy(k) && self.tanks[*k].hp < self.tanks[*k].class.stats().hp;
+        (
+            near.iter().copied().filter(foe).min_by_key(|k| {
+                let t = &self.tanks[*k];
+                (aside(t) > TANK / 2, far(t))
+            }),
+            near.iter().copied().filter(hurt).min_by_key(|k| self.tanks[*k].hp),
+        )
+    }
+
+    /// Разряд механика. Целиться не надо; если рядом никого, он режет кирпич
+    /// перед собой. Впустую заряд не тратится.
+    fn zap(&mut self, i: usize, rapid: bool) {
+        let (foe, mate) = self.zap_targets(i);
+        let me = &self.tanks[i];
+        let (stats, (x, y), id, team) = (me.class.stats(), me.center(), me.id, me.team);
+        let power = if me.has(PickupKind::Power) { 2 } else { 1 };
+        let (pierce, (tx, ty)) = (me.has(PickupKind::Pierce), me.cell_ahead(me.dir));
+        let breaks = |t| {
+            matches!(t, Tile::Brick | Tile::CrackedBrick | Tile::Heavy | Tile::Barrel)
+                || (pierce && t == Tile::Steel)
+        };
+        let wall = self.map.index(tx, ty).filter(|at| breaks(self.map.tiles[*at]));
+        let wall = wall.filter(|_| foe.is_none() && mate.is_none());
+        if foe.is_none() && mate.is_none() && wall.is_none() {
+            return;
+        }
+        let t = &mut self.tanks[i];
+        t.cooldown = if rapid { stats.cooldown / 2 } else { stats.cooldown };
+        t.gun.shoot();
+        (t.protection, t.reveal) = (0, REVEAL);
+        let arc = |to: (i32, i32), heal| FxKind::Arc((to.0 - x) as i8, (to.1 - y) as i8, heal);
+        if let Some(k) = mate {
+            let t = &mut self.tanks[k];
+            let healed = (stats.heal * power).min(t.class.stats().hp - t.hp);
+            t.hp += healed;
+            let to = t.center();
+            self.tanks[i].tally.healed += healed as u16;
+            self.add_fx(arc(to, true), x, y);
+        }
+        if let Some(k) = foe {
+            self.tanks[i].tally.shots += 1;
+            self.tanks[i].tally.hits += 1;
+            let to = self.tanks[k].center();
+            let (dx, dy) = (x - to.0, y - to.1);
+            self.tanks[k].struck = Some(match dx.abs() > dy.abs() {
+                true if dx < 0 => Dir::Left,
+                true => Dir::Right,
+                false if dy < 0 => Dir::Up,
+                false => Dir::Down,
+            });
+            self.add_fx(arc(to, false), x, y);
+            self.damage(k, Some(id), stats.damage * power);
+        }
+        if let Some(at) = wall {
+            self.add_fx(arc((tx * TILE + TILE / 2, ty * TILE + TILE / 2), false), x, y);
+            if self.map.tiles[at] == Tile::Barrel {
+                self.explode(at, id, team);
+            } else {
+                self.chip(at, stats.damage * power, pierce);
+            }
         }
     }
 
@@ -964,8 +1101,8 @@ impl Game {
         }
         t.kit.site = None; // попадание срывает стройку
         t.mend = 0;
-        if from.is_some() && t.shield {
-            t.shield = false;
+        if from.is_some() && t.shield > 0 {
+            t.shield = t.shield.saturating_sub(amount);
             return;
         }
         let lost = amount.min(t.hp) as u16;
@@ -975,6 +1112,7 @@ impl Game {
         let respawn = self.rules.respawn as u32 * SEC;
         if let Some(k) = from.and_then(|id| self.index_of(id)) {
             self.tanks[k].tally.dealt += lost;
+            self.drain(k, lost);
         }
         if survived {
             return;
@@ -1000,6 +1138,24 @@ impl Game {
         self.roster_dirty = true;
     }
 
+    /// Часть нанесённого урона чинит стрелка; доли копятся до целой единицы.
+    fn drain(&mut self, k: usize, lost: u16) {
+        let t = &mut self.tanks[k];
+        let stats = t.class.stats();
+        if !t.alive || t.hp >= stats.hp {
+            t.drained = 0;
+            return;
+        }
+        t.drained += lost * stats.drain;
+        let back = t.drained / 100;
+        t.drained %= 100;
+        if back > 0 {
+            t.hp = (t.hp + back as u8).min(stats.hp);
+            let (x, y) = t.center();
+            self.add_fx(FxKind::Arc(0, 0, true), x, y);
+        }
+    }
+
     fn add_fx(&mut self, kind: FxKind, x: i32, y: i32) {
         self.fx.push(Fx { kind, x: x as i16, y: y as i16 });
     }
@@ -1013,6 +1169,7 @@ impl Game {
         for b in bullets.iter_mut().filter(|b| k < b.speed) {
             if b.range == 0 {
                 b.gone = true;
+                self.splash(b, None);
                 continue;
             }
             b.range -= 1;
@@ -1023,29 +1180,26 @@ impl Game {
             if !b.flight.enter(&self.map, (b.x, b.y)) {
                 b.gone = true;
                 self.add_fx(FxKind::Hit, b.x - dx, b.y - dy);
+                self.splash(b, None);
                 continue;
             }
             if tile.blocks_bullet() {
                 b.gone = true;
                 self.add_fx(FxKind::Hit, b.x - dx, b.y - dy);
+                self.splash(b, None);
                 if let (Tile::Barrel, Some(at)) = (tile, self.map.index(tx, ty)) {
                     self.explode(at, b.owner, b.team);
                     continue;
                 }
-                let next = match tile {
-                    _ if b.pierce => Tile::Floor,
-                    Tile::Brick if b.damage == 1 => Tile::CrackedBrick,
-                    Tile::Steel => continue,
-                    _ => Tile::Floor,
-                };
                 // За краем карты индекса нет: границу не пробить.
                 if let Some(i) = self.map.index(tx, ty) {
-                    self.set_tile(i, next);
+                    self.chip(i, b.damage, b.pierce);
                 }
                 continue;
             }
             let hit = self.tanks.iter().position(|t| {
-                t.alive && t.enemy_of(b.owner, b.team) && t.covers(b.x, b.y) && b.flight.hits(&self.map, t.up)
+                let hit = t.covers(b.x, b.y) || b.class == Class::Sniper && t.grazed(b);
+                t.alive && t.enemy_of(b.owner, b.team) && hit && b.flight.hits(&self.map, t.up)
             });
             if let Some(i) = hit {
                 b.gone = true;
@@ -1055,6 +1209,7 @@ impl Game {
                     self.tanks[k].tally.hits += 1;
                 }
                 self.damage(i, Some(b.owner), b.damage);
+                self.splash(b, Some(i));
             }
         }
         // Встречные снаряды сбивают друг друга.
@@ -1064,15 +1219,76 @@ impl Game {
                 let hostile = a.owner != b.owner && (a.team == Team::Solo || a.team != b.team);
                 let hostile = hostile && a.flight.up() == b.flight.up();
                 if hostile && !a.gone && !b.gone && (a.x - b.x).abs() + (a.y - b.y).abs() <= 1 {
-                    let (x, y) = (a.x, a.y);
-                    bullets[i].gone = true;
-                    bullets[j].gone = true;
+                    let (x, y, lost) = (a.x, a.y, a.damage.min(b.damage));
+                    // Пуля снаряд лишь ослабляет, равные гасят друг друга.
+                    for n in [i, j] {
+                        bullets[n].damage -= lost;
+                        bullets[n].gone = bullets[n].damage == 0;
+                    }
                     self.add_fx(FxKind::Hit, x, y);
                 }
             }
         }
+        bullets.iter().filter(|b| b.gone).for_each(|b| self.beam(b));
         bullets.retain(|b| !b.gone);
         self.bullets = bullets;
+    }
+
+    /// Снаряд гаубицы взрывается, где бы ни закончил путь: задевает всех врагов
+    /// рядом, даже за углом. `direct` уже получил своё.
+    fn splash(&mut self, b: &Bullet, direct: Option<usize>) {
+        let stats = b.class.stats();
+        if stats.splash == 0 {
+            return;
+        }
+        self.add_fx(FxKind::Blast, b.x, b.y);
+        let amount = stats.splash * (b.damage / stats.damage).max(1);
+        let mut hit = false;
+        for i in (0..self.tanks.len()).filter(|i| Some(*i) != direct) {
+            let t = &self.tanks[i];
+            let (x, y) = t.center();
+            let close = (x - b.x).pow(2) + (y - b.y).pow(2) <= SPLASH * SPLASH;
+            if close && t.alive && t.enemy_of(b.owner, b.team) && b.flight.up() == t.up {
+                self.damage(i, Some(b.owner), amount);
+                hit = true;
+            }
+        }
+        if let Some(k) = self.index_of(b.owner).filter(|_| hit && direct.is_none()) {
+            self.tanks[k].tally.hits += 1;
+        }
+    }
+
+    fn beam(&mut self, b: &Bullet) {
+        let len = (b.x - b.from.0).abs() + (b.y - b.from.1).abs();
+        if b.class == Class::Sniper && len > 0 {
+            self.add_fx(FxKind::Beam(b.dir, len as u8), b.x, b.y);
+        }
+    }
+
+    /// Урон стене: кирпич держит две крупные единицы, после первой он в трещинах.
+    fn chip(&mut self, at: usize, damage: u8, pierce: bool) {
+        let whole = match self.map.tiles[at] {
+            _ if pierce => 0,
+            Tile::Steel => return,
+            Tile::Brick => 2 * UNIT,
+            Tile::Heavy => HEAVY,
+            _ => UNIT,
+        };
+        let worn = self.wear.remove(&at).unwrap_or(0) + damage;
+        if self.map.tiles[at] == Tile::Heavy && !pierce {
+            if worn >= whole {
+                self.set_tile(at, Tile::Brick);
+            } else {
+                self.wear.insert(at, worn);
+            }
+        } else if worn >= whole {
+            self.set_tile(at, Tile::Floor);
+        } else if worn >= UNIT {
+            self.set_tile(at, Tile::CrackedBrick);
+            self.wear.insert(at, worn - UNIT);
+        } else {
+            self.wear.insert(at, worn);
+        }
     }
 
     // ------------------------------------------------------------ предметы, флаги, зона
@@ -1111,8 +1327,8 @@ impl Game {
             let Some(t) = tanks.iter_mut().find(picker) else { return true };
             match p.kind {
                 PickupKind::Repair => t.hp = t.class.stats().hp,
-                PickupKind::Shield => t.shield = true,
-                PickupKind::Supplies => t.kit.add_crate(),
+                PickupKind::Shield => t.shield = UNIT,
+                PickupKind::Supplies => t.kit.add_crate(t.class),
                 timed => t.effects[timed as usize] = EFFECT,
             }
             t.tally.picked += 1;
@@ -1225,7 +1441,7 @@ impl Game {
             if self.tanks[i].alive && !Self::in_zone(&z, self.tanks[i].center()) {
                 let (x, y) = self.tanks[i].center();
                 self.add_fx(FxKind::Hit, x, y);
-                self.damage(i, None, 1);
+                self.damage(i, None, UNIT);
             }
         }
     }
@@ -1297,7 +1513,7 @@ impl Game {
                 team: me.team,
                 alive: me.alive,
                 hp: me.hp,
-                shield: me.shield,
+                shield: me.shield > 0,
                 class: me.class,
                 next_class: me.next_class,
                 effects: PickupKind::ALL
@@ -1309,7 +1525,7 @@ impl Game {
                 acc: me.acc,
                 gun: GunView { left: me.gun.left, wait: (me.gun.wait(me.class) * 10).div_ceil(SEC) as u8 },
                 blocks: me.kit.blocks,
-                refill_s: me.kit.refill_s(self.mode),
+                refill_s: me.kit.refill_s(self.mode, me.class),
                 site: me.kit.progress().map(|((x, y), done)| ((x as u16, y as u16), done)),
                 cam_x: cam.0 as i16,
                 cam_y: cam.1 as i16,

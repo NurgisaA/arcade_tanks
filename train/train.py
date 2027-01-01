@@ -19,11 +19,11 @@ G = {n: k for k, n in enumerate(GAINS)}
 BASE = dict(kill=1.0, death=-1.0, dealt=0.15, taken=-0.12, pickup=0.05, shot=-0.01)
 REWARDS = {
     "duel": BASE,
-    "team": dict(BASE, approach=0.02, answer=0.5, score=0.3, lost=-0.3, win=1.0, loss=-1.0),
+    "team": dict(BASE, approach=0.02, answer=0.5, heal=0.12, score=0.3, lost=-0.3, win=1.0, loss=-1.0),
     # За убийства — мало: иначе сеть охотится и забывает о флаге.
     "ctf": dict(BASE, kill=0.2, death=-0.4, dealt=0.05, taken=-0.05, capture=6.0, score=3.0, lost=-3.0, flag=1.5,
-                back=2.0, approach=0.05, answer=0.5, win=1.0, loss=-1.0),
-    "control": dict(BASE, kill=0.5, death=-0.6, point=1.0, score=0.12, lost=-0.12, approach=0.01, answer=0.5,
+                back=2.0, approach=0.05, answer=0.5, heal=0.08, win=1.0, loss=-1.0),
+    "control": dict(BASE, kill=0.5, death=-0.6, point=1.0, score=0.12, lost=-0.12, approach=0.01, answer=0.5, heal=0.1,
                     win=1.0, loss=-1.0),
     "royale": dict(BASE, kill=0.6, death=-1.5, win=3.0, pickup=0.1),
     # Уроки с бафами. За сам ящик не платим: он должен окупиться.

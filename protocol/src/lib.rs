@@ -14,13 +14,18 @@ pub mod motion;
 pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 16;
+pub const VERSION: u16 = 17;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
 /// Размер клетки карты и танка в «пикселях» игрового мира.
 pub const TILE: i32 = 5;
 pub const TANK: i32 = 5;
+
+/// Крупная единица прочности и урона: одно попадание гаубицы, три пули.
+pub const UNIT: u8 = 3;
+/// Радиус взрыва снаряда гаубицы в пикселях: чуть больше клетки от центра танка.
+pub const SPLASH: i32 = 7;
 
 /// Предел кадра от клиента: самое крупное сообщение — своя карта.
 pub const MAX_CLIENT_FRAME: usize = 24 * 1024;
@@ -141,6 +146,8 @@ pub enum Tile {
     /// под высотой; правила у них одни.
     Bridge,
     Tunnel,
+    /// Кирпич, который механик усилил вторым блоком.
+    Heavy,
 }
 
 impl Tile {
@@ -148,13 +155,13 @@ impl Tile {
         self.blocks_bullet() || self == Tile::Water
     }
     pub fn blocks_bullet(self) -> bool {
-        matches!(self, Tile::Brick | Tile::CrackedBrick | Tile::Steel | Tile::Barrel)
+        matches!(self, Tile::Brick | Tile::CrackedBrick | Tile::Steel | Tile::Barrel | Tile::Heavy)
     }
     pub fn is_span(self) -> bool {
         matches!(self, Tile::Bridge | Tile::Tunnel)
     }
     pub fn blocks_sight(self) -> bool {
-        matches!(self, Tile::Brick | Tile::CrackedBrick | Tile::Steel)
+        matches!(self, Tile::Brick | Tile::CrackedBrick | Tile::Steel | Tile::Heavy)
     }
     pub fn is_portal(self) -> bool {
         matches!(self, Tile::PortalA | Tile::PortalB | Tile::PortalC)
@@ -168,13 +175,20 @@ impl Tile {
 /// Класс танка: на какой дистанции он силён.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Class {
-    /// Ближний бой: самый быстрый и скорострельный, но бьёт недалеко.
+    /// Пулемёт: самый быстрый и скорострельный, но бьёт недалеко.
     Assault,
+    /// Гаубица: снаряд взрывается и задевает всех врагов рядом.
     #[default]
     Medium,
-    /// Дальний бой: медленный и хрупкий, редкие, но мощные и быстрые снаряды.
+    /// Рельсотрон: медленный, редкие, но мощные и быстрые снаряды.
     Sniper,
+    /// Механик: бьёт током ближайшего врага перед собой и чинит своих,
+    /// строит больше и быстрее.
+    Mechanic,
 }
+
+/// Обзор, который есть у каждого танка; дальнобойным добавляется сверху.
+const VIEW: i32 = 40;
 
 /// Характеристики класса. Расчёты по ним ведёт только сервер; клиенту они
 /// нужны, чтобы показать описание и полоску здоровья.
@@ -191,72 +205,109 @@ pub struct ClassStats {
     /// Тактов на полное восстановление после этого.
     pub refill: u32,
     pub damage: u8,
+    /// Урон врагам рядом с местом попадания.
+    pub splash: u8,
     /// Дальность снаряда в пикселях.
     pub range: i32,
     /// Пикселей за такт.
     pub bullet_speed: i32,
-    /// Радиус обзора в пикселях: кто дальше стреляет, тот дальше видит.
+    /// Сколько прочности возвращает союзнику один разряд.
+    pub heal: u8,
+    /// Какая доля урона врагам (в процентах) возвращается прочностью стрелку.
+    pub drain: u16,
+    /// Радиус обзора в пикселях: чуть больше дальности пушки, но не меньше `VIEW`.
     /// Всё, что за ним, сервер не присылает вовсе.
     pub view: i32,
 }
 
 impl Class {
-    pub const ALL: [Class; 3] = [Class::Assault, Class::Medium, Class::Sniper];
+    pub const ALL: [Class; 4] = [Class::Assault, Class::Medium, Class::Sniper, Class::Mechanic];
+
+    /// Пушка остывает понемногу, а не меняет обойму целиком.
+    pub fn cools(self) -> bool {
+        matches!(self, Class::Assault | Class::Mechanic)
+    }
 
     pub const fn stats(self) -> ClassStats {
         match self {
             Class::Assault => ClassStats {
-                hp: 4,
-                speed: 65,
-                cooldown: 8,
-                burst: 6,
+                hp: 4 * UNIT,
+                speed: 68,
+                cooldown: 3,
+                burst: 18,
                 rest: 12,
-                refill: 42,
+                refill: 36,
                 damage: 1,
-                range: 24,
+                splash: 0,
+                range: 29,
                 bullet_speed: 3,
-                view: 56,
+                heal: 0,
+                drain: 25,
+                view: VIEW,
             },
             Class::Medium => ClassStats {
-                hp: 4,
-                speed: 62,
-                cooldown: 11,
+                hp: 5 * UNIT,
+                speed: 60,
+                cooldown: 13,
                 burst: 5,
                 rest: 30,
                 refill: 45,
-                damage: 1,
+                damage: UNIT,
+                splash: 2,
                 range: 46,
                 bullet_speed: 2,
-                view: 70,
+                heal: 0,
+                drain: 0,
+                view: VIEW + 12,
             },
             Class::Sniper => ClassStats {
-                hp: 3,
+                hp: 4 * UNIT,
                 speed: 57,
-                cooldown: 37,
+                cooldown: 42,
                 burst: 1,
                 rest: 0,
-                refill: 37,
-                damage: 2,
+                refill: 42,
+                damage: 2 * UNIT,
+                splash: 0,
                 range: 90,
-                bullet_speed: 4,
-                view: 96,
+                bullet_speed: 9,
+                heal: 0,
+                drain: 0,
+                view: VIEW + 56,
+            },
+            Class::Mechanic => ClassStats {
+                hp: 4 * UNIT,
+                speed: 63,
+                cooldown: 5,
+                burst: 12,
+                rest: 12,
+                refill: 48,
+                damage: 1,
+                splash: 0,
+                range: 14,
+                bullet_speed: 1,
+                heal: 1,
+                drain: 25,
+                view: VIEW,
             },
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            Class::Assault => "Штурмовик",
-            Class::Medium => "Средний",
-            Class::Sniper => "Снайпер",
+            Class::Assault => "Пулемёт",
+            Class::Medium => "Гаубица",
+            Class::Sniper => "Рельсотрон",
+            Class::Mechanic => "Механик",
         }
     }
 
     pub fn about(self) -> &'static str {
         match self {
-            Class::Assault => "ближний бой",
-            Class::Medium => "средняя дистанция",
-            Class::Sniper => "дальний бой",
+            Class::Assault => "ближний бой, длинные очереди до перегрева",
+            Class::Medium => "средняя дистанция, взрыв задевает всех рядом",
+            Class::Sniper => "дальний бой, редкий и почти мгновенный выстрел",
+            Class::Mechanic => "поддержка: ток бьёт всех вблизи перед собой и чинит своих, усиливает блоки",
         }
     }
 
@@ -603,6 +654,9 @@ pub struct TankView {
     pub ghost: bool,
     pub hp: u8,
     pub shield: bool,
+    /// Тактов с последнего выстрела, не больше `IDLE`: по ним рисуют вспышку,
+    /// отдачу и заряд рельсотрона.
+    pub idle: u8,
     /// Мигает после появления и пока неуязвим.
     pub protected: bool,
 }
@@ -613,7 +667,8 @@ pub struct BulletView {
     pub y: i16,
     pub dir: Dir,
     pub team: Team,
-    /// Усиленный снаряд: урон больше единицы или бронебойный.
+    pub class: Class,
+    /// Усиленный снаряд: двойной урон или бронебойный.
     pub heavy: bool,
 }
 
@@ -669,7 +724,15 @@ pub enum FxKind {
     Hit,
     Explosion,
     Pickup,
+    /// Взрыв снаряда гаубицы.
+    Blast,
+    /// След рельсотрона за такт: куда летел и сколько пикселей. Место — его конец.
+    Beam(Dir, u8),
+    /// Разряд механика: сколько пикселей до цели и чинит ли он.
+    Arc(i8, i8, bool),
 }
+
+pub const IDLE: u8 = 60;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct Fx {

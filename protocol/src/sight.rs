@@ -11,8 +11,8 @@ type Cell = (i32, i32);
 
 /// Насколько далеко от середины танка может быть обрыв, чтобы считаться краем.
 const EDGE: i32 = 7;
-/// Доля дальнего обзора, видимая вокруг танка, в процентах.
-const AROUND: i32 = 45;
+/// Круг, видимый вокруг любого танка, в пикселях. Дальний обзор — только вперёд.
+const AROUND: i32 = 24;
 
 fn cell_of((x, y): (i32, i32)) -> Cell {
     (x.div_euclid(TILE), y.div_euclid(TILE))
@@ -81,7 +81,7 @@ impl Eye {
     /// Попадает ли место в круг или клин; стены не учитываются.
     pub fn covers(&self, (x, y): (i32, i32)) -> bool {
         let (dx, dy) = (x - self.at.0, y - self.at.1);
-        let (d2, near) = (dx * dx + dy * dy, self.range * AROUND / 100);
+        let (d2, near) = (dx * dx + dy * dy, self.range.min(AROUND));
         if d2 <= near * near {
             return true;
         }
@@ -281,7 +281,7 @@ mod tests {
         let eye = Eye { at: (150, 150), up: false, dir: Dir::Right, range: 70 };
         assert!(eye.sees(&g, (215, 150), false) && eye.sees(&g, (195, 180), false));
         assert!(!eye.sees(&g, (110, 150), false), "далеко сзади");
-        assert!(eye.sees(&g, (125, 150), false), "рядом сзади");
+        assert!(eye.sees(&g, (130, 150), false), "рядом сзади");
         let mut walled = g.clone();
         walled.tiles[30 * 60 + 34] = Tile::Brick;
         assert!(!eye.sees(&walled, (195, 150), false), "за стеной");

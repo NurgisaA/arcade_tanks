@@ -277,10 +277,11 @@ impl Smooth {
                 let k = x * dx + y * dy;
                 n.dir == bullet.dir
                     && n.team == bullet.team
-                    && (1..=8).contains(&k)
+                    && (1..=n.class.stats().bullet_speed.max(8)).contains(&k)
                     && (x, y) == (dx * k, dy * k)
             };
-            if let Some(n) = b.bullets.iter().find(ahead) {
+            let gap = |n: &&BulletView| (n.x - bullet.x).abs() + (n.y - bullet.y).abs();
+            if let Some(n) = b.bullets.iter().filter(ahead).min_by_key(gap) {
                 bullet.x = lerp(bullet.x as f32, n.x as f32, t).round() as i16;
                 bullet.y = lerp(bullet.y as f32, n.y as f32, t).round() as i16;
             }
@@ -370,6 +371,7 @@ mod tests {
                 ghost: false,
                 hp: 4,
                 shield: false,
+                idle: IDLE,
                 protected: false,
             };
             let you = You {

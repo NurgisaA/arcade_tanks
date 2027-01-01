@@ -88,6 +88,7 @@ mod tests {
             ghost: false,
             hp: 4,
             shield: false,
+            idle: IDLE,
             protected: false,
         };
         let mut trail = Trail::default();

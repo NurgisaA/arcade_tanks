@@ -749,8 +749,8 @@ fn sidebar(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
 
     let y = &s.you;
     let mut hearts = vec![Span::from(" ")];
-    for i in 0..y.class.stats().hp {
-        hearts.push(paint("♥ ", if i < y.hp && y.alive { RED } else { [70, 60, 72] }).bold());
+    for i in 0..y.class.stats().hp / UNIT {
+        hearts.push(paint("♥ ", if i * UNIT < y.hp && y.alive { RED } else { [70, 60, 72] }).bold());
     }
     if y.shield {
         hearts.push(paint(" ◈ щит", CYAN).bold());
@@ -788,6 +788,7 @@ fn sidebar(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
                 Class::Assault => "»",
                 Class::Medium => "■",
                 Class::Sniper => "◎",
+                Class::Mechanic => "✚",
             },
         };
         // Когда тесно, имя важнее приписки «[BOT]».
@@ -847,7 +848,7 @@ fn gun(y: &You) -> Vec<Span<'static>> {
         return vec![];
     }
     let mut bar = vec![Span::from(" ")];
-    if y.class == Class::Assault {
+    if y.class.cools() {
         let hot = all - left;
         let col = if y.gun.wait > 0 { RED } else { [255, 170 - 20 * hot.min(6) as u8, 60] };
         bar.push(paint("▰".repeat(hot), col).bold());

@@ -118,6 +118,12 @@ fn far(a: (i32, i32), b: (i32, i32)) -> i32 {
     (a.0 - b.0).abs() + (a.1 - b.1).abs()
 }
 
+/// Входов под класс три, а классов четыре: механик — это «ни один из трёх».
+/// Так прежние веса остаются годными.
+fn known(class: Class) -> Option<usize> {
+    Some(class as usize).filter(|k| *k < 3)
+}
+
 impl Game {
     /// Решение нейробота на этот такт: новое — раз в `EVERY` тактов.
     pub(super) fn neuro_think(&mut self, i: usize, brain: &mut BotBrain) -> (Option<Dir>, bool) {
@@ -197,7 +203,7 @@ impl Game {
             for x in here.0 - half..=here.0 + half {
                 let t = self.map.tile(x, y);
                 let layer = match t {
-                    Tile::Brick | Tile::CrackedBrick => Some(0),
+                    Tile::Brick | Tile::CrackedBrick | Tile::Heavy => Some(0),
                     Tile::Steel => Some(1),
                     Tile::Water => Some(2),
                     Tile::Bush => Some(3),
@@ -253,10 +259,10 @@ impl Game {
             w.put(((p.1 - center.1) as f32 / scale).clamp(-3.0, 3.0));
         };
         w.section(80, |w| {
-            w.put(me.hp as f32 / 4.0);
-            w.put(stats.hp as f32 / 4.0);
-            w.flag(me.shield);
-            w.one(3, Some(me.class as usize));
+            w.put(me.hp as f32 / (4 * UNIT) as f32);
+            w.put(stats.hp as f32 / (4 * UNIT) as f32);
+            w.flag(me.shield > 0);
+            w.one(3, known(me.class));
             me.effects.iter().for_each(|e| w.put(*e as f32 / EFFECT as f32));
             w.put(me.ready_in() as f32 / 30.0);
             w.flag(me.ready_in() < EVERY);
@@ -305,11 +311,11 @@ impl Game {
                     rel(w, t.center(), 40.0);
                     rel(w, t.center(), 6.0);
                     w.put(far(t.center(), center) as f32 / 50.0);
-                    w.put(t.hp as f32 / 4.0);
-                    w.flag(t.shield);
+                    w.put(t.hp as f32 / (4 * UNIT) as f32);
+                    w.flag(t.shield > 0);
                     w.flag(t.protection > 0);
                     w.one(4, Some(t.dir as usize));
-                    w.one(3, Some(t.class as usize));
+                    w.one(3, known(t.class));
                     w.flag(t.up == me.up);
                     let line = shot(t);
                     w.one(4, line.map(|l| l.0 as usize));
@@ -333,7 +339,7 @@ impl Game {
                 w.section(10, |w| {
                     w.flag(true);
                     rel(w, t.center(), 40.0);
-                    w.put(t.hp as f32 / 4.0);
+                    w.put(t.hp as f32 / (4 * UNIT) as f32);
                     w.one(4, Some(t.dir as usize));
                     w.flag(self.flags.iter().any(|f| f.carrier == Some(t.id)));
                 });
@@ -357,7 +363,7 @@ impl Game {
                     w.flag(along > 0 && along <= b.range && aside.abs() <= TANK / 2);
                     w.put((along as f32 / b.speed as f32 / 20.0).clamp(-2.0, 2.0));
                     w.put(aside as f32 / 5.0);
-                    w.put(b.damage as f32 / 2.0);
+                    w.put(b.damage as f32 / (2 * UNIT) as f32);
                 });
             }
         });

@@ -123,6 +123,7 @@ impl Persona {
             (Persona::Scavenger, Mode::Royale | Mode::Ffa) => Class::Assault,
             // Подходы к базе и открытые поля удобнее держать издалека.
             (Persona::Guardian, Mode::Ctf) => Class::Sniper,
+            (Persona::Guardian, Mode::Teams | Mode::Control) => Class::Mechanic,
             (Persona::Survivor, Mode::Royale | Mode::Teams) => Class::Sniper,
             _ => Class::Medium,
         }
@@ -259,6 +260,9 @@ impl Game {
             Some(_) => self.neuro_think(i, &mut brain),
             None => self.bot_decide(i, &mut brain),
         };
+        // Механику целиться не нужно: бьёт и чинит всех, кто рядом.
+        let near = self.tanks[i].class == Class::Mechanic && self.zap_targets(i) != (None, None);
+        let fire = fire || near && self.rng.gen_bool(ability(brain.skill).fire);
         let t = &mut self.tanks[i];
         (t.want, t.fire) = (want, fire);
         t.bot = Some(brain);
@@ -298,7 +302,9 @@ impl Game {
             // стреляем, только если враг оказался прямо по курсу.
             let moving = matches!(brain.role, Role::Carry | Role::Retreat)
                 || (brain.role == Role::Attack && brain.persona == Persona::Runner);
-            fire = facing && self.rng.gen_bool(ability.fire);
+            // Очередь не обрываем: реакция нужна только на первый выстрел.
+            let spray = me.class == Class::Assault && me.gun.idle <= 2 * me.class.stats().cooldown;
+            fire = facing && self.rng.gen_bool(if spray { ability.fire.sqrt().sqrt() } else { ability.fire });
             if !moving {
                 // Из круга точки за врагом не гонимся.
                 let holding = brain.post.is_some_and(|p| self.points[p].covers(center));
@@ -367,13 +373,13 @@ impl Game {
         let Some(d) = brain.want else { return (None, fire) };
         let (dx, dy) = d.delta();
         let ahead = self.map.tile(here.0 + dx, here.1 + dy);
-        let brick = matches!(ahead, Tile::Brick | Tile::CrackedBrick);
+        let brick = matches!(ahead, Tile::Brick | Tile::CrackedBrick | Tile::Heavy);
         (Some(d), fire || (brick && self.tanks[i].dir == d && self.tanks[i].has_spare_shots()))
     }
 
     /// Куда отъехать от летящего снаряда. Пока пушка готова, выгоднее ответить.
     pub(super) fn bot_dodge(&self, me: &Tank, notice: i32) -> Option<Dir> {
-        if notice == 0 || me.ready_in() <= 3 || me.shield || me.protection > 0 {
+        if notice == 0 || me.ready_in() <= 3 || me.shield > 0 || me.protection > 0 {
             return None;
         }
         let (cx, cy) = me.center();
@@ -464,7 +470,7 @@ impl Game {
         let persona = brain.persona;
         let traits = persona.traits();
         let me = &self.tanks[i];
-        let (center, hp, max_hp) = (me.center(), me.hp, me.class.stats().hp);
+        let (center, hp, max_hp) = (me.center(), me.health(), me.class.stats().hp / UNIT);
         let foes = self.visible_foes(me);
         let target = self.choose_target(me, persona, &foes);
         brain.target = target.map(|f| f.id);
@@ -483,6 +489,10 @@ impl Game {
         }
         if let Some(goal) = self.answer_call(i, brain) {
             (brain.role, brain.post) = (Role::Answer, None);
+            return Some(goal);
+        }
+        if let Some(goal) = self.patient(i) {
+            (brain.role, brain.post) = (Role::Escort, None);
             return Some(goal);
         }
         if self.flags.len() == 2 && self.is_playing() {
@@ -567,12 +577,34 @@ impl Game {
         prey.or_else(|| self.wander(brain.goal))
     }
 
+    /// Побитый товарищ неподалёку, к которому механику стоит подъехать.
+    fn patient(&self, i: usize) -> Option<Point> {
+        let me = &self.tanks[i];
+        let carrying = self.flags.iter().any(|f| f.carrier == Some(me.id));
+        if me.class != Class::Mechanic || me.team == Team::Solo || carrying {
+            return None;
+        }
+        let hurt =
+            |t: &&Tank| t.alive && t.id != me.id && t.team == me.team && t.hp * 3 <= t.class.stats().hp * 2;
+        let far = |t: &Tank| distance(me.center(), t.center());
+        // С точки ради раненого далеко не уезжаем.
+        let reach = if self.mode == Mode::Control { 6 } else { 15 };
+        let mate =
+            self.tanks.iter().filter(hurt).min_by_key(|t| far(t)).filter(|t| far(t) <= reach * TILE)?;
+        Some(tile_of(mate.center()))
+    }
+
     fn visible_foes(&self, me: &Tank) -> Vec<Foe> {
         let center = me.center();
         self.tanks
             .iter()
             .filter(|t| t.alive && t.enemy_of(me.id, me.team) && self.sees(me, t))
-            .map(|t| Foe { id: t.id, pos: t.center(), dist: distance(center, t.center()), hp: t.hp as i32 })
+            .map(|t| Foe {
+                id: t.id,
+                pos: t.center(),
+                dist: distance(center, t.center()),
+                hp: t.health() as i32,
+            })
             .collect()
     }
 
@@ -682,7 +714,7 @@ impl Game {
         let (home, enemy_home) = (mine.home, theirs.home);
         if brain.role != Role::Carry {
             // Ремонт и бонусы — только по пути.
-            let hurt = me.hp <= brain.persona.traits().retreat;
+            let hurt = me.health() <= brain.persona.traits().retreat;
             if let Some(p) = self.nearest_loot(i, if hurt { 60 } else { 20 }, hurt) {
                 return Some(p);
             }
@@ -777,7 +809,7 @@ impl Game {
         let (inside, contested, spot) = (point.covers(c), point.contested, point.center());
         let middle = point.middle(up);
         let traits = brain.persona.traits();
-        let hurt = me.hp <= traits.retreat;
+        let hurt = me.health() <= traits.retreat;
         if !inside || hurt {
             let radius = if hurt { 60 } else { traits.loot / 2 };
             if let Some(p) = self.nearest_loot(i, radius, hurt) {

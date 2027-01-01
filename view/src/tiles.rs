@@ -160,6 +160,17 @@ pub fn tile(map: &MapData, (tx, ty): (i32, i32), (u, w): (f32, f32), side: i32, 
         Tile::Floor => ground,
         Tile::Brick | Tile::CrackedBrick => brick(x, y, px, t == Tile::CrackedBrick),
         Tile::Steel => steel(u, w, px),
+        // Кирпич в стальной обвязке: рама и крест с заклёпками.
+        Tile::Heavy => {
+            let edge = u.min(1.0 - u).min(w).min(1.0 - w);
+            let cross = dx.abs().min(dy.abs());
+            match (edge < 0.16, cross < 0.1) {
+                (true, true) => [226.0, 232.0, 244.0],
+                (true, _) if edge < px => [70.0, 76.0, 92.0],
+                (true, _) | (_, true) => [150.0, 158.0, 178.0],
+                _ => mul(brick(x, y, px, false), 0.85),
+            }
+        }
         Tile::Water if border(Tile::Water) < px => [128.0, 186.0, 222.0],
         Tile::Water => water(x, y, time),
         Tile::Bush => {

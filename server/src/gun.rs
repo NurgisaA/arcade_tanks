@@ -1,8 +1,8 @@
 //! Пушка: короткие очереди вместо бесконечной стрельбы.
 //!
-//! Штурмовик греет ствол: после паузы жар спадает понемногу, а перегретая пушка
-//! молчит, пока не остынет совсем. Средний расстреливает обойму и меняет её
-//! целиком. У снайпера один снаряд, и ждать приходится каждый раз.
+//! Пулемёт греет ствол (и так же тратит заряд механик): после паузы жар спадает понемногу, а перегретая пушка
+//! молчит, пока не остынет совсем. Гаубица расстреливает обойму и меняет её
+//! целиком. У рельсотрона один снаряд, и ждать приходится каждый раз.
 
 use super::*;
 
@@ -10,14 +10,14 @@ pub(super) struct Gun {
     /// Сколько ещё выстрелов до перегрева или конца обоймы.
     pub(super) left: u8,
     /// Тактов с последнего выстрела.
-    idle: u32,
+    pub(super) idle: u32,
     /// Перегрев или смена обоймы: стрелять нельзя.
     pub(super) jam: bool,
 }
 
 impl Gun {
     pub(super) fn new(class: Class) -> Self {
-        Self { left: class.stats().burst, idle: 0, jam: false }
+        Self { left: class.stats().burst, idle: IDLE as u32, jam: false }
     }
 
     /// `rapid` — усиление: всё идёт вдвое быстрее.
@@ -27,7 +27,7 @@ impl Gun {
             self.idle = self.idle.saturating_add(1);
             if self.left < s.burst && self.idle >= self.pause(class) {
                 let back = self.idle - self.pause(class);
-                if class != Class::Assault {
+                if !class.cools() {
                     self.left = if back >= s.refill { s.burst } else { self.left };
                 } else if back > 0 && back.is_multiple_of(s.refill / s.burst as u32) {
                     self.left += 1;
@@ -39,7 +39,7 @@ impl Gun {
 
     /// Пустую обойму меняют сразу, остальное ждёт паузы в стрельбе.
     fn pause(&self, class: Class) -> u32 {
-        if self.jam && class != Class::Assault {
+        if self.jam && !class.cools() {
             0
         } else {
             class.stats().rest
@@ -55,8 +55,7 @@ impl Gun {
     /// Тактов до конца перегрева или смены обоймы.
     pub(super) fn wait(&self, class: Class) -> u32 {
         let s = class.stats();
-        let step =
-            if class == Class::Assault { s.refill / s.burst as u32 * s.burst as u32 } else { s.refill };
+        let step = if class.cools() { s.refill / s.burst as u32 * s.burst as u32 } else { s.refill };
         if self.jam {
             (self.pause(class) + step).saturating_sub(self.idle)
         } else {

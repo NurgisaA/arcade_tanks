@@ -50,7 +50,7 @@ pub fn shrink(map: &MapData, k: f32) -> (i32, i32, Vec<Rgb>) {
                         Tile::Repair => mark = Some(REPAIR),
                         Tile::PortalA | Tile::PortalB | Tile::PortalC => mark = Some(PORTAL),
                         Tile::Brick | Tile::CrackedBrick | Tile::Barrel => count[0] += 1,
-                        Tile::Steel => count[1] += 1,
+                        Tile::Steel | Tile::Heavy => count[1] += 1,
                         Tile::Water => count[2] += 1,
                         Tile::Bush => count[3] += 1,
                     }

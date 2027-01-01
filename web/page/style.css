@@ -50,12 +50,12 @@ tr.own { background: rgba(255, 200, 110, .12); }
 .bar h2 { margin: 0; }
 #rooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr)); gap: .6rem; }
 .room { display: grid; grid-template-columns: 5rem 1fr; gap: .15rem .8rem; text-align: left; padding: .6rem; align-items: center; background: var(--steel); }
-.room canvas { grid-row: span 3; width: 5rem; height: 4rem; object-fit: contain; background: var(--void); }
+.room canvas { grid-row: span 4; width: 5rem; height: 4rem; object-fit: contain; background: var(--void); }
 .room b { font-size: 1.05rem; }
 .room span { color: var(--dim); font-size: .9rem; }
 #classes { display: grid; gap: .4rem; margin-bottom: 1.2rem; }
 .tank { display: grid; grid-template-columns: 2.6rem 1fr; gap: 0 .8rem; text-align: left; align-items: center; }
-.tank canvas { width: 2.4rem; height: 3rem; grid-row: span 2; }
+.tank canvas { width: 2.4rem; height: 3.9rem; grid-row: span 2; }
 .tank span { color: var(--dim); font-size: .88rem; }
 [aria-pressed=true] { border-color: var(--glow); background: #2c2a2c; }
 .chips { display: flex; flex-wrap: wrap; gap: .4rem; }
@@ -71,12 +71,17 @@ tr.own { background: rgba(255, 200, 110, .12); }
 #me { position: absolute; left: calc(.6rem + var(--l)); top: calc(.6rem + var(--t)); padding: .45rem .6rem; display: grid; gap: .3rem; font-size: .85rem; pointer-events: none; }
 #hp, #gun { display: flex; gap: 3px; align-items: center; min-height: .8rem; }
 #hp i { width: 1.25rem; height: .7rem; background: #343949; }
-#hp i.on { background: var(--green); }
-#hp.low i.on { background: var(--red); }
+#hp i { position: relative; }
+#hp i::before { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--full); background: var(--green); }
+#hp.low i::before { background: var(--red); }
 #hp b { color: #5ae6ff; margin-left: .3rem; font-weight: 600; }
 #gun i { width: .45rem; height: .7rem; background: #343949; }
 #gun i.on { background: var(--glow); }
 #gun span { color: var(--dim); }
+#gun .gauge { width: 6.5rem; height: .7rem; background: #343949; }
+#gun .gauge i { display: block; width: var(--full); height: 100%; background: linear-gradient(90deg, #ffc83c, #ff4628) 0 / 6.5rem 100%; }
+#gun .gauge.charge i { background: #5ae6ff; }
+#gun .gauge.hot { outline: 1px solid #ff4628; }
 #effects { display: flex; flex-wrap: wrap; gap: .1rem .6rem; max-width: 13rem; }
 #effects:empty { display: none; }
 #top { pointer-events: none; position: absolute; top: calc(.6rem + var(--t)); left: 50%; transform: translateX(-50%); display: flex; gap: .7rem; align-items: center; padding: .3rem .8rem; white-space: nowrap; font-variant-numeric: tabular-nums; }

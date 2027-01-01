@@ -9,7 +9,7 @@ SKILLS = {"any": -1, "easy": 0, "normal": 1, "hard": 2}
 LESSONS = [None, "fork", "race", "heal"]  # как в server/src/lessons.rs
 SIZES = {"small": 0, "medium": 1, "large": 2}
 GAINS = ["kill", "death", "dealt", "taken", "pickup", "build", "score", "lost", "capture", "flag", "back",
-         "point", "win", "loss", "approach", "shot", "answer"]
+         "point", "win", "loss", "approach", "shot", "answer", "heal"]
 CHANNELS, SIDE = 19, 21
 
 

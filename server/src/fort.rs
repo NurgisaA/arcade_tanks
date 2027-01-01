@@ -5,14 +5,28 @@
 
 use super::*;
 
-/// Сколько блоков накапливается само и сколько можно унести с ящиками.
-pub(super) const STOCK: u8 = 2;
-pub(super) const STOCK_MAX: u8 = 4;
 const CRATE: u8 = 2;
-const REFILL: u32 = 12 * SEC;
+/// Механик ставит на кирпич ещё два блока, и стена становится тяжёлой.
+const HEAVY_COST: u8 = 2;
 pub(super) const BUILD: u32 = SEC;
-/// Сколько своих блоков стоит одновременно: лишний рассыпается, самый старый.
-pub(super) const STANDING: usize = 4;
+
+/// Сколько блоков накапливается само, сколько можно унести с ящиками, за сколько
+/// появляется новый и сколько своих стоит одновременно: лишний рассыпается.
+pub(super) struct Limits {
+    pub(super) stock: u8,
+    pub(super) max: u8,
+    refill: u32,
+    pub(super) standing: usize,
+}
+
+pub(super) fn limits(class: Class) -> Limits {
+    if class == Class::Mechanic {
+        Limits { stock: 4, max: 6, refill: 5 * SEC, standing: 8 }
+    } else {
+        Limits { stock: 2, max: 4, refill: 12 * SEC, standing: 4 }
+    }
+}
+
 /// Ближе стольких клеток к месту флага строить нельзя.
 const FLAG_ROOM: i32 = 2;
 /// Ближе стольких клеток к только что появившемуся врагу — тоже.
@@ -30,18 +44,20 @@ pub(super) struct Kit {
 }
 
 impl Kit {
-    pub(super) fn new(mode: Mode) -> Self {
-        let blocks = if mode == Mode::Royale { 0 } else { STOCK };
+    pub(super) fn new(mode: Mode, class: Class) -> Self {
+        let blocks = if mode == Mode::Royale { 0 } else { limits(class).stock };
         Self { blocks, refill: 0, asked: false, site: None }
     }
 
-    pub(super) fn add_crate(&mut self) {
-        self.blocks = (self.blocks + CRATE).min(STOCK_MAX);
+    pub(super) fn add_crate(&mut self, class: Class) {
+        self.blocks = (self.blocks + CRATE).min(limits(class).max);
     }
 
     /// Секунд до следующего блока; `None` — запас сам не растёт.
-    pub(super) fn refill_s(&self, mode: Mode) -> Option<u8> {
-        (mode != Mode::Royale && self.blocks < STOCK).then(|| (REFILL - self.refill).div_ceil(SEC) as u8)
+    pub(super) fn refill_s(&self, mode: Mode, class: Class) -> Option<u8> {
+        let l = limits(class);
+        let grows = mode != Mode::Royale && self.blocks < l.stock;
+        grows.then(|| l.refill.saturating_sub(self.refill).div_ceil(SEC) as u8)
     }
 
     /// Готовность стройки в процентах.
@@ -78,6 +94,11 @@ impl Game {
         if me.kit.blocks == 0 {
             return Some("Блоков нет");
         }
+        let brick = matches!(self.map.tile(tx, ty), Tile::Brick | Tile::CrackedBrick);
+        let fortify = brick && me.class == Class::Mechanic;
+        if fortify && me.kit.blocks < HEAVY_COST {
+            return Some("На усиление нужно два блока");
+        }
         if self.flags.iter().any(|f| f.carrier == Some(me.id)) {
             return Some("С флагом строить нельзя");
         }
@@ -104,7 +125,8 @@ impl Game {
         let (cx, cy) = me.center();
         let cell = (cx.div_euclid(TILE), cy.div_euclid(TILE));
         let apart = !self.map.joined(cell, (tx, ty), me.up);
-        (self.map.tile(tx, ty) != Tile::Floor || apart || busy || loot).then_some("Здесь не построить")
+        (!(self.map.tile(tx, ty) == Tile::Floor || fortify) || apart || busy || loot)
+            .then_some("Здесь не построить")
     }
 
     /// Запас и стройка. Возвращает true, если танк занят и ничего другого
@@ -112,9 +134,10 @@ impl Game {
     pub(super) fn build_tick(&mut self, i: usize) -> bool {
         let mode = self.mode;
         let t = &mut self.tanks[i];
-        if mode != Mode::Royale && t.kit.blocks < STOCK {
+        let l = limits(t.class);
+        if mode != Mode::Royale && t.kit.blocks < l.stock {
             t.kit.refill += 1;
-            if t.kit.refill >= REFILL {
+            if t.kit.refill >= l.refill {
                 (t.kit.blocks, t.kit.refill) = (t.kit.blocks + 1, 0);
             }
         } else {
@@ -147,12 +170,19 @@ impl Game {
             self.events.push(Event::Denied { id: self.tanks[i].id, why });
             return true;
         }
+        // Проверка выше пропустила кирпич, только если его можно усилить.
+        let fortify = self.map.tile(cell.0, cell.1) != Tile::Floor;
         let t = &mut self.tanks[i];
-        t.kit.blocks -= 1;
+        t.kit.blocks -= if fortify { HEAVY_COST } else { 1 };
         t.tally.built += 1;
         t.reveal = REVEAL;
         let id = t.id;
-        if self.built.iter().filter(|(owner, _)| *owner == id).count() >= STANDING {
+        if let Some(at) = self.map.index(cell.0, cell.1).filter(|_| fortify) {
+            self.set_tile(at, Tile::Heavy);
+            self.add_fx(FxKind::Pickup, cell.0 * TILE + TILE / 2, cell.1 * TILE + TILE / 2);
+            return true;
+        }
+        if self.built.iter().filter(|(owner, _)| *owner == id).count() >= l.standing {
             let oldest = self.built.iter().position(|(owner, _)| *owner == id);
             self.crumble(oldest.unwrap());
         }
@@ -168,6 +198,7 @@ impl Game {
     /// ничей.
     pub(super) fn set_tile(&mut self, at: usize, tile: Tile) {
         self.map.tiles[at] = tile;
+        self.wear.remove(&at);
         self.changed_tiles.push((at as u16, tile));
         if tile == Tile::Floor {
             self.built.retain(|(_, b)| *b != at);

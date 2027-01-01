@@ -178,7 +178,7 @@ impl Game {
         // Иногда танк цел, и ремонт ему не нужен.
         let hurt = rng.gen_bool(0.8);
         if hurt {
-            self.tanks[i].hp = 1;
+            self.tanks[i].hp = UNIT;
         }
         self.pickups = vec![Pickup { x: at.0, y: at.1, kind: PickupKind::Repair }];
         Some(Task { goal: None, spot: at, answer: if hurt { TAKE } else { EVEN } })

@@ -27,13 +27,14 @@ const ICONS = {
 const MOVING = new Set(['Water', 'Repair', 'PortalA', 'PortalB', 'PortalC']);
 const SPANS = new Set(['Bridge', 'Tunnel']);
 const MINI = {
-  Floor: '#26272f', Brick: '#a85533', CrackedBrick: '#7a4330', Steel: '#98a0b2', Water: '#2a62b8',
+  Floor: '#26272f', Brick: '#a85533', CrackedBrick: '#7a4330', Steel: '#98a0b2', Heavy: '#b98a5a', Water: '#2a62b8',
   Bush: '#2f6b35', Road: '#55514f', Mud: '#4c3825', Ramp: '#8a7f69', Barrel: '#d8402e', Repair: '#3f9c62',
   PortalA: '#e15af5', PortalB: '#50dceb', PortalC: '#fabe46', Bridge: '#9e7346', Tunnel: '#524d67',
 };
 const TURN = { Up: 0, Right: 1, Down: 2, Left: 3 };
 const STEP = { Up: [0, -1], Right: [1, 0], Down: [0, 1], Left: [-1, 0] };
 export const TILE = 5;
+const SPLASH = 7; // как в protocol
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
@@ -48,34 +49,54 @@ function shade(hex, k) {
   return `rgb(${part(1)},${part(3)},${part(5)})`;
 }
 
-// Танк носом вверх на сетке 16×20: корпус — нижние 16 строк, ствол выступает.
+// Танк носом вверх на сетке 16×26: корпус — нижние 16 строк, ствол выступает.
+// turn — поворот стволов пулемёта.
+const NOSE = 10;
 const sprites = new Map();
-function tankSprite(cls, color, step) {
-  const key = cls + color + step;
+function tankSprite(cls, color, step, turn = 0) {
+  const key = cls + color + step + turn;
   if (sprites.has(key)) return sprites.get(key);
-  const c = canvas(16, 20);
+  const c = canvas(16, 16 + NOSE);
   const g = c.getContext('2d');
+  g.translate(0, NOSE);
   const box = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
   const [dark, mid, lit] = [shade(color, 0.42), color, shade(color, 1.35)];
-  const track = cls === 'Assault' ? 3 : 4;
+  const [steel, pale, black] = ['#aab0c0', '#e4e8f2', '#22242c'];
+  const track = { Assault: 3, Medium: 4, Sniper: 3, Mechanic: 3 }[cls];
   for (const x of [0, 16 - track]) {
-    box(x, 4, track, 16, '#353843');
-    for (let y = 4 + step; y < 20; y += 3) box(x, y, track, 1, '#6d7283');
+    box(x, 0, track, 16, '#353843');
+    for (let y = step; y < 16; y += 3) box(x, y, track, 1, '#6d7283');
   }
-  const top = cls === 'Sniper' ? 7 : 5;
-  box(track, top, 16 - 2 * track, 20 - top - 1, dark);
-  box(track, top, 16 - 2 * track, 20 - top - 2, mid);
+  const top = { Assault: 2, Medium: 1, Sniper: 4, Mechanic: 2 }[cls];
+  box(track, top, 16 - 2 * track, 15 - top, dark);
+  box(track, top, 16 - 2 * track, 14 - top, mid);
   box(track, top, 16 - 2 * track, 1, lit);
-  box(track + 1, 17, 14 - 2 * track, 1, dark);
+  box(track + 1, 13, 14 - 2 * track, 1, dark);
   if (cls === 'Assault') {
-    box(4, 8, 8, 7, dark); box(5, 8, 6, 6, lit);
-    box(5, 3, 2, 6, '#d9dde8'); box(9, 3, 2, 6, '#d9dde8');
+    // Пулемёт: связка вращающихся стволов и короб с лентой.
+    box(3, 5, 10, 7, dark); box(4, 5, 8, 6, lit);
+    box(11, 7, 3, 5, '#8a7a3c'); box(11, 8, 3, 1, '#e8c860'); box(11, 10, 3, 1, '#e8c860');
+    box(5, -5, 6, 11, black);
+    for (let n = 0; n < 3; n++) box(5 + (n * 2 + turn) % 6, -5, 1, 11, n ? steel : pale);
+    box(4, -3, 8, 1, steel); box(4, 2, 8, 2, steel);
   } else if (cls === 'Sniper') {
-    box(5, 10, 6, 7, dark); box(6, 10, 4, 6, lit);
-    box(7, 0, 2, 11, '#d9dde8'); box(6, 0, 4, 2, '#aab0c0');
+    // Рельсотрон: две длинные рельсы, между ними катушки.
+    box(4, 6, 8, 8, dark); box(5, 6, 6, 7, lit); box(6, 9, 4, 3, black);
+    box(7, -10, 2, 17, black);
+    box(5, -10, 2, 17, steel); box(9, -10, 2, 17, steel);
+    box(5, -10, 1, 17, pale); box(4, -10, 2, 2, pale); box(10, -10, 2, 2, pale);
+  } else if (cls === 'Mechanic') {
+    // Механик: катушка Теслы вместо пушки и жёлтый крест на корме.
+    box(4, 1, 8, 8, black); box(5, 2, 6, 6, '#8c5a32'); box(5, 3, 6, 1, '#d08a4a'); box(5, 6, 6, 1, '#d08a4a');
+    box(6, 3, 4, 4, '#5ae6ff'); box(7, 4, 2, 2, '#ffffff');
+    box(3, -1, 2, 3, steel); box(11, -1, 2, 3, steel);
+    box(7, 9, 2, 5, '#ffe650'); box(5, 10, 6, 2, '#ffe650');
   } else {
-    box(4, 8, 8, 8, dark); box(5, 9, 6, 6, lit); box(5, 8, 6, 1, mid);
-    box(7, 2, 2, 8, '#d9dde8');
+    // Гаубица: большая круглая башня и толстый короткий ствол.
+    box(4, 4, 8, 10, dark); box(3, 5, 10, 8, dark);
+    box(4, 5, 8, 7, lit); box(5, 4, 6, 9, lit); box(6, 7, 4, 4, mid);
+    box(6, -3, 4, 9, steel); box(6, -3, 1, 9, pale);
+    box(5, -6, 6, 4, '#5c6272'); box(5, -6, 6, 1, pale); box(7, -6, 2, 1, black);
   }
   sprites.set(key, c);
   return c;
@@ -104,6 +125,7 @@ export class Camera {
 
 export class Field {
   constructor(el, core) {
+    this.covers = []; // панели поверх поля, в пикселях холста
     this.el = el;
     this.g = el.getContext('2d', { alpha: false });
     this.core = core;
@@ -116,6 +138,10 @@ export class Field {
     this.side = 0;
     this.camera = new Camera();
     this.sparks = [];
+    this.beams = [];
+    this.arcs = [];
+    this.taken = [];
+    this.blasts = [];
     this.shake = 0;
     this.trails = new Map();
     this.fog = map && canvas(map.w, map.h);
@@ -189,7 +215,19 @@ export class Field {
 
   effects(list, cam) {
     for (const f of list) {
-      if (f.kind === 'Explosion') {
+      if (f.kind.Arc) {
+        const [dx, dy, heal] = f.kind.Arc;
+        this.arcs.push({ x: f.x, y: f.y, dx, dy, heal, t: 0 });
+        this.spark(f.x + dx, f.y + dy, heal ? '#78ffa0' : '#a0f0ff', 3, 14, 0.25);
+      } else if (f.kind.Beam) {
+        const [dir, len] = f.kind.Beam;
+        const [dx, dy] = STEP[dir];
+        this.beams.push({ x: f.x - dx * len, y: f.y - dy * len, x1: f.x, y1: f.y, t: 0 });
+      } else if (f.kind === 'Blast') {
+        this.blasts.push({ x: f.x, y: f.y, t: 0 });
+        this.spark(f.x, f.y, '#ffb040', 8, 22, 0.35);
+        this.spark(f.x, f.y, '#6a6068', 5, 9, 0.6);
+      } else if (f.kind === 'Explosion') {
         this.spark(f.x, f.y, '#ffd25a', 14, 26, 0.5);
         this.spark(f.x, f.y, '#ff6a32', 16, 18, 0.7);
         this.spark(f.x, f.y, '#5a5560', 8, 10, 0.9);
@@ -253,6 +291,7 @@ export class Field {
     for (const f of snap.flags) if (f.carrier) this.flag(f, X(f.x), Y(f.y) - size * 0.4, state.now);
     for (const b of snap.bullets) this.bullet(b, X, Y, k);
 
+    this.rails(X, Y, k, dt);
     for (const s of this.sparks) {
       s.t += dt;
       s.x += s.vx * dt; s.y += s.vy * dt;
@@ -269,7 +308,102 @@ export class Field {
 
     if (snap.zone) this.zone(snap.zone, X, Y);
     for (const t of snap.tanks) this.label(t, frame.tanks[t.id] || [t.x, t.y], X, Y, state);
+    this.taken = [];
     for (const c of state.calls.values()) this.call(c, X, Y, state.now);
+    if (!state.free) this.beyond(frame, state, X, Y);
+  }
+
+  // Стрелки у края: флаги, точки и танки, о которых известно, но на экране их нет.
+  beyond({ snap, tanks }, state, X, Y) {
+    const { dpr } = this;
+    const [mx, my] = [snap.you.cam_x, snap.you.cam_y];
+    const far = (x, y) => String(Math.trunc((Math.abs(x - mx) + Math.abs(y - my)) / TILE));
+    for (const f of snap.flags) {
+      if (f.carrier !== state.me) this.pointer(X(f.x), Y(f.y), COLORS[f.team], 11 * dpr, `⚑ ${far(f.x, f.y)}`);
+    }
+    snap.points.forEach((p, i) => {
+      const [x, y] = [p.x2 / 2, p.y2 / 2];
+      const col = p.contested ? '#ffe650' : COLORS[p.owner] || '#c8ccd8';
+      this.pointer(X(x), Y(y), col, 11 * dpr, `${'ABCDE'[i]} ${far(x, y)}`);
+    });
+    for (const t of snap.tanks) {
+      if (t.id === state.me) continue;
+      const [x, y] = tanks[t.id] || [t.x, t.y];
+      this.pointer(X(x + TILE / 2), Y(y + TILE / 2), playerColor(t.id, t.team, state.me), 8 * dpr);
+    }
+  }
+
+  // Стрелка на краю экрана в сторону (x, y); `false` — место и так видно.
+  // Из-под панелей и других стрелок она сдвигается к середине.
+  pointer(x, y, col, r, text) {
+    const { g, el, dpr } = this;
+    if (x >= 0 && x < el.width && y >= 0 && y < el.height) return false;
+    const [mx, my] = [el.width / 2, el.height / 2];
+    const [dx, dy] = [x - mx, y - my];
+    const pad = r + 8 * dpr;
+    const box = { w: Math.max(r, text ? text.length * 4 * dpr : 0), up: r, down: r + (text ? 17 * dpr : 0) };
+    let k = Math.min((mx - pad - (text ? box.w : 0)) / Math.abs(dx || 1e-6), (my - pad - (text ? 17 * dpr : 0)) / Math.abs(dy || 1e-6));
+    const len = Math.hypot(dx, dy);
+    const spot = () => {
+      const [cx, cy] = [mx + dx * k, my + dy * k];
+      return [cx - box.w, cy - box.up, cx + box.w, cy + box.down];
+    };
+    const clash = ([a, b, c, d]) => [...this.covers, ...this.taken].some((o) => a < o[2] && c > o[0] && b < o[3] && d > o[1]);
+    for (let n = 0; n < 40 && clash(spot()) && k * len > 60 * dpr; n++) k -= 8 * dpr / len;
+    this.taken.push(spot());
+    const [cx, cy] = [mx + dx * k, my + dy * k];
+    g.save(); g.translate(cx, cy); g.rotate(Math.atan2(dy, dx));
+    g.beginPath(); g.moveTo(r, 0); g.lineTo(-r * 0.6, -r * 0.8); g.lineTo(-r * 0.6, r * 0.8); g.closePath();
+    g.lineJoin = 'round'; g.lineWidth = 3 * dpr; g.strokeStyle = 'rgba(8,8,14,.8)'; g.stroke();
+    g.fillStyle = col; g.fill();
+    g.restore();
+    if (text) this.text(text, cx, cy + r + 13 * dpr, 12 * dpr, col);
+    return true;
+  }
+
+  // Луч рельсотрона гаснет не сразу, взрыв гаубицы расходится кольцом.
+  rails(X, Y, k, dt) {
+    const { g } = this;
+    for (const b of this.beams) {
+      const left = 1 - (b.t += dt) / 0.4;
+      if (left <= 0) continue;
+      const [x, y, x1, y1] = [X(b.x + 0.5), Y(b.y + 0.5), X(b.x1 + 0.5), Y(b.y1 + 0.5)];
+      for (const [w, col, a] of [[2.6, '#28b4ff', 0.3], [1.3, '#5ae6ff', 0.7], [0.5, '#ffffff', 1]]) {
+        const r = w * k * (0.3 + 0.7 * left);
+        g.globalAlpha = a * left;
+        g.fillStyle = col;
+        // Поперёк — толщина луча, вдоль — ровно отрезок: соседние не накладываются.
+        if (b.y === b.y1) g.fillRect(Math.min(x, x1), y - r / 2, Math.abs(x1 - x), r);
+        else g.fillRect(x - r / 2, Math.min(y, y1), r, Math.abs(y1 - y));
+      }
+    }
+    this.beams = this.beams.filter((b) => b.t < 0.4);
+    for (const b of this.blasts) {
+      const age = (b.t += dt) / 0.3;
+      if (age >= 1) continue;
+      g.beginPath(); g.arc(X(b.x + 0.5), Y(b.y + 0.5), SPLASH * k * Math.sqrt(age), 0, 7);
+      g.globalAlpha = 0.35 * (1 - age); g.fillStyle = '#ff9632'; g.fill();
+      g.globalAlpha = 0.9 * (1 - age); g.strokeStyle = '#ffdc82'; g.lineWidth = k * 1.2 * (1 - age) + 1; g.stroke();
+    }
+    this.blasts = this.blasts.filter((b) => b.t < 0.3);
+    // Ломаная молния каждый кадр новая, поэтому дрожит.
+    for (const a of this.arcs) {
+      const left = 1 - (a.t += dt) / 0.18;
+      if (left <= 0) continue;
+      const points = [[X(a.x + 0.5), Y(a.y + 0.5)]];
+      for (let n = 1; n < 6; n++) {
+        const far = () => (calm.matches ? 0 : (Math.random() - 0.5) * 2.6);
+        points.push([X(a.x + 0.5 + a.dx * n / 6 + far()), Y(a.y + 0.5 + a.dy * n / 6 + far())]);
+      }
+      points.push([X(a.x + a.dx + 0.5), Y(a.y + a.dy + 0.5)]);
+      for (const [w, col] of [[1.5, a.heal ? '#3cdc78' : '#3c96ff'], [0.5, '#ffffff']]) {
+        g.globalAlpha = left * (w > 1 ? 0.55 : 1);
+        g.strokeStyle = col; g.lineWidth = w * k; g.lineJoin = 'round';
+        g.beginPath(); points.forEach(([x, y]) => g.lineTo(x, y)); g.stroke();
+      }
+    }
+    this.arcs = this.arcs.filter((a) => a.t < 0.18);
+    g.globalAlpha = 1;
   }
 
   fogOver(X, Y) {
@@ -342,7 +476,8 @@ export class Field {
     const old = this.trails.get(t.id) || { x: px, y: py, way: 0 };
     const way = old.way + Math.min(4, Math.abs(px - old.x) + Math.abs(py - old.y));
     this.trails.set(t.id, { x: px, y: py, way });
-    const img = tankSprite(t.class, color, Math.floor(way * 1.5) % 3);
+    const spin = t.class === 'Assault' && t.idle < 10 ? Math.floor(state.now * 24) % 2 : 0;
+    const img = tankSprite(t.class, color, Math.floor(way * 1.5) % 3, spin);
     const [x, y] = [X(px), Y(py)];
     const u = size / 16;
     if (t.protected && Math.floor(state.now * 8) % 2) g.globalAlpha = 0.45;
@@ -352,7 +487,11 @@ export class Field {
     g.rotate(TURN[t.dir] * Math.PI / 2);
     g.fillStyle = 'rgba(0,0,0,.35)';
     g.fillRect(-size / 2 - u, -size / 2 + u, size + 2 * u, size + u);
-    g.drawImage(img, -size / 2, -size / 2 - 4 * u, size, size * 20 / 16);
+    // Отдача: гаубицу и рельсотрон выстрел толкает назад.
+    const kick = t.class === 'Mechanic' ? 0 : t.class === 'Assault' ? (t.idle < 2 ? 0.5 : 0) : 2.5 * Math.max(0, 1 - t.idle / 6);
+    g.translate(0, kick * u);
+    g.drawImage(img, -size / 2, -size / 2 - NOSE * u, size, size * (16 + NOSE) / 16);
+    this.muzzle(t, u, state);
     g.restore();
     g.globalAlpha = 1;
     // Куст прикрывает танк, мост или туннель — того, кто под ним.
@@ -374,10 +513,48 @@ export class Field {
     }
   }
 
+  // Вспышка, заряд катушек и раскалённый ствол. Начало — середина танка, нос вверх.
+  muzzle(t, u, state) {
+    const { g } = this;
+    const box = (x, y, w, h, col, a = 1) => { g.globalAlpha = a; g.fillStyle = col; g.fillRect(x * u, y * u, w * u, h * u); };
+    if (t.class === 'Sniper') {
+      // Катушки загораются к стволу: видно, скоро ли выстрел.
+      const ready = Math.min(1, t.idle / state.charge);
+      for (let n = 0; n < 5; n++) if (ready * 5 > n) box(-1, -3 - n * 3, 2, 2, ready === 1 ? '#c8f8ff' : '#3cc8ff');
+      if (ready === 1) box(-2, -18, 4, 15, '#5ae6ff', 0.16 + 0.08 * Math.sin(state.now * 9));
+      if (t.idle < 5) box(-4, -23, 8, 6, '#a0f0ff', 0.8 * (1 - t.idle / 5));
+    } else if (t.class === 'Assault') {
+      if (t.id === state.me && state.heat > 0) box(-3, -13, 6, 7, '#ff3c14', 0.75 * state.heat);
+      if (t.idle < 3) {
+        const r = 2 + Math.random() * 2;
+        box(-r, -14 - r, 2 * r, r + 2, '#ffc83c', 0.9); box(-1, -16 - r, 2, r + 2, '#fff6d2');
+      }
+    } else if (t.class === 'Mechanic') {
+      const on = t.idle < 10;
+      box(-2, -5, 4, 4, on ? '#ffffff' : '#5ae6ff', on ? 0.9 : 0.25 + 0.2 * Math.sin(state.now * 5));
+    } else if (t.idle < 5) {
+      const k = 1 - t.idle / 5;
+      box(-5 * k, -19, 10 * k, 5, '#ff9632', 0.8); box(-3 * k, -21, 6 * k, 6, '#fff0b4', k);
+    }
+    g.globalAlpha = 1;
+  }
+
   bullet(b, X, Y, k) {
     const { g } = this;
     const [dx, dy] = STEP[b.dir];
-    const r = b.heavy ? 1.7 : 1.1;
+    if (b.class === 'Sniper') return; // его рисует луч
+    if (b.class === 'Assault') {
+      // Трассер: тонкая короткая черта.
+      const [x, y, w, n] = [X(b.x + 0.5), Y(b.y + 0.5), (b.heavy ? 1 : 0.6) * k, 3.2 * k];
+      const line = (long, col, a) => {
+        g.globalAlpha = a; g.fillStyle = col;
+        g.fillRect(x - (dx > 0 ? long : dx ? 0 : w / 2), y - (dy > 0 ? long : dy ? 0 : w / 2), dx ? long : w, dy ? long : w);
+      };
+      line(n, b.heavy ? '#ff5a3c' : '#ffb43c', 0.7); line(n / 3, '#fff6d2', 1);
+      g.globalAlpha = 1;
+      return;
+    }
+    const r = b.heavy ? 2.3 : 1.8;
     const [x, y] = [X(b.x + 0.5), Y(b.y + 0.5)];
     for (let i = 5; i >= 0; i--) {
       g.globalAlpha = i ? 0.3 - i * 0.045 : 1;
@@ -424,7 +601,11 @@ export class Field {
     g.fillRect(x - w / 2 - 1, top - 1, w + 2, h + 2);
     const part = t.hp / max;
     g.fillStyle = part > 0.6 ? '#5adc6e' : part > 0.3 ? '#ffc83c' : '#f05050';
-    for (let i = 0; i < t.hp; i++) g.fillRect(x - w / 2 + i * w / max, top, w / max - 1, h);
+    // Деление — одна крупная единица, последняя может быть неполной.
+    for (let i = 0; i < t.hp; i += state.unit) {
+      const n = Math.min(state.unit, t.hp - i);
+      g.fillRect(x - w / 2 + i * w / max, top, n * w / max - (n === state.unit ? 1 : 0), h);
+    }
     if (who && t.id !== state.me) this.text(who.name, x, top - 5 * dpr, 11 * dpr, playerColor(t.id, t.team, state.me));
     const r = state.reactions.get(t.id);
     if (r) {
@@ -434,23 +615,14 @@ export class Field {
   }
 
   call(c, X, Y, now) {
-    const { g, el, size, dpr } = this;
+    const { g, size, dpr } = this;
     const col = COLORS.calls[c.call];
     const [x, y] = [X(c.x), Y(c.y)];
-    const pad = 46 * dpr;
-    const [cx, cy] = [Math.min(el.width - pad, Math.max(pad, x)), Math.min(el.height - pad, Math.max(pad, y))];
-    g.strokeStyle = col; g.fillStyle = col; g.lineWidth = Math.max(2, size / 12);
-    if (cx === x && cy === y) {
-      const r = size * (0.9 + 0.25 * Math.sin(now * 6));
-      g.beginPath(); g.arc(x, y, r, 0, 7); g.stroke();
-      this.text(c.title, x, y + size * 1.7, 13 * dpr, col);
-    } else {
-      const a = Math.atan2(y - cy, x - cx);
-      g.save(); g.translate(cx, cy); g.rotate(a);
-      g.beginPath(); g.moveTo(16 * dpr, 0); g.lineTo(-7 * dpr, -11 * dpr); g.lineTo(-7 * dpr, 11 * dpr); g.fill();
-      g.restore();
-      this.text(c.title, cx, cy + 28 * dpr, 12 * dpr, col);
-    }
+    if (this.pointer(x, y, col, 15 * dpr, c.title)) return;
+    g.strokeStyle = col; g.lineWidth = Math.max(2, size / 12);
+    const r = size * (0.9 + 0.25 * Math.sin(now * 6));
+    g.beginPath(); g.arc(x, y, r, 0, 7); g.stroke();
+    this.text(c.title, x, y + size * 1.7, 13 * dpr, col);
   }
 
   minimap(el, frame, state) {
@@ -482,7 +654,7 @@ export class Field {
 
 // Картинка танка или ящика для меню.
 export function tankPicture(el, cls, color) {
-  [el.width, el.height] = [16, 20];
+  [el.width, el.height] = [16, 16 + NOSE];
   el.getContext('2d').drawImage(tankSprite(cls, color, 0), 0, 0);
 }
 

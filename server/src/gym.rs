@@ -35,10 +35,10 @@ pub struct Setup {
 }
 
 /// Что случилось с танком за шаг; веса наград назначает обучение.
-pub const GAINS: usize = 17;
+pub const GAINS: usize = 18;
 pub const GAIN_NAMES: [&str; GAINS] = [
     "kill", "death", "dealt", "taken", "pickup", "build", "score", "lost", "capture", "flag", "back",
-    "point", "win", "loss", "approach", "shot", "answer",
+    "point", "win", "loss", "approach", "shot", "answer", "heal",
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -121,7 +121,9 @@ impl Arena {
         let skill = s.skill.unwrap_or_else(|| Skill::ALL[rng.gen_range(0..3)]);
         let mut g = Game::new(s.mode, s.tanks as u8, source, rng.gen()).with_skill(skill);
         for id in Self::learners(s, &g) {
-            let class = [Class::Assault, Class::Medium, Class::Medium, Class::Sniper][rng.gen_range(0..4)];
+            // Механик один почти не воин: ему нужны товарищи.
+            let kinds = if s.mode.has_teams() && s.tanks > 2 { 4 } else { 3 };
+            let class = Class::ALL[rng.gen_range(0..kinds)];
             let i = g.index_of(id).unwrap();
             let t = &mut g.tanks[i];
             if !s.teacher {
@@ -282,8 +284,8 @@ impl Arena {
             let gains = [
                 d(t.kills, b.kills),
                 died as u8 as f32,
-                d(t.tally.dealt, b.tally.dealt),
-                d(t.tally.taken, b.tally.taken),
+                d(t.tally.dealt, b.tally.dealt) / UNIT as f32,
+                d(t.tally.taken, b.tally.taken) / UNIT as f32,
                 d(t.tally.picked, b.tally.picked),
                 t.done.build as u8 as f32,
                 score(own),
@@ -295,8 +297,9 @@ impl Arena {
                 won as u8 as f32,
                 (over && !won && !winners.is_empty()) as u8 as f32,
                 closer,
-                d(t.tally.shots, b.tally.shots),
+                d(t.tally.shots, b.tally.shots) * (t.class.stats().damage.min(UNIT) as f32 / UNIT as f32),
                 answered as u8 as f32,
+                d(t.tally.healed, b.tally.healed) / UNIT as f32,
             ];
             s.gains.copy_from_slice(&gains);
             *s.done = if over { 2 } else { died as u8 };

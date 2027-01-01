@@ -6,7 +6,7 @@ use super::*;
 const MEND: u32 = 2 * SEC;
 /// Взрыв бочки: радиус в пикселях и урон.
 pub(super) const BLAST: i32 = 12;
-const BLAST_DAMAGE: u8 = 2;
+const BLAST_DAMAGE: u8 = 2 * UNIT;
 /// Возле точки, к которой враг ближе этого, не появляются.
 const SAFE: i32 = 40;
 /// Насколько дальше границы круга появляются танки, в пикселях.
@@ -36,7 +36,7 @@ impl Game {
         }
         t.mend += 1;
         if t.mend >= MEND {
-            (t.mend, t.hp) = (0, t.hp + 1);
+            (t.mend, t.hp) = (0, (t.hp + UNIT).min(t.class.stats().hp));
             self.add_fx(FxKind::Pickup, x, y);
         }
     }
@@ -88,6 +88,7 @@ impl Game {
                 match self.map.tiles[near] {
                     Tile::Barrel => queue.push(near),
                     Tile::Brick | Tile::CrackedBrick => self.set_tile(near, Tile::Floor),
+                    Tile::Heavy => self.set_tile(near, Tile::Brick),
                     _ => {}
                 }
             }
