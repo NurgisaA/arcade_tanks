@@ -6,6 +6,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 MODES = ["ffa", "teams", "ctf", "control", "royale"]
 SKILLS = {"any": -1, "easy": 0, "normal": 1, "hard": 2}
+LESSONS = [None, "fork", "race", "heal"]  # как в server/src/lessons.rs
 SIZES = {"small": 0, "medium": 1, "large": 2}
 GAINS = ["kill", "death", "dealt", "taken", "pickup", "build", "score", "lost", "capture", "flag", "back",
          "point", "win", "loss", "approach", "shot", "answer"]
@@ -13,9 +14,9 @@ CHANNELS, SIDE = 19, 21
 
 
 def config(mode="ffa", tanks=2, learners=1, split=False, skill="any", teacher=False, secs=90, authored=30,
-           size="small", calls=True):
+           size="small", calls=True, lesson=None):
     return [MODES.index(mode), tanks, learners, int(split), SKILLS[skill], int(teacher), secs, authored,
-            SIZES[size], int(calls)]
+            SIZES[size], int(calls), LESSONS.index(lesson)]
 
 
 class Out(ctypes.Structure):

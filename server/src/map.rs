@@ -168,6 +168,13 @@ impl Map {
         self.follow(&dist, start, up).map(|(j, _)| (j as i32 % self.w, j as i32 / self.w))
     }
 
+    /// Длина дороги в клетках по земле; кирпич — крюк или стрельба.
+    #[cfg(feature = "gym")]
+    pub fn trip(&self, from: Cell, to: Cell) -> Option<i32> {
+        let d = self.ways(to, &[], None)?[self.index(from.0, from.1)?][0];
+        (d != u32::MAX).then_some(d as i32 / 4)
+    }
+
     /// Где и на каком уровне оказывается вышедший из портала `exit`.
     fn landing(&self, exit: usize) -> (usize, bool) {
         (exit, self.high.get(exit) == Some(&true))

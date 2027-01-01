@@ -5,7 +5,7 @@
 use protocol::{MapData, Mode, Size, Skill};
 use std::ffi::{c_char, CStr};
 use std::sync::Arc;
-use tanks_server::gym::{Arena, Setup, Slot, GAINS, SIZES};
+use tanks_server::gym::{Arena, Lesson, Setup, Slot, GAINS, SIZES};
 use tanks_server::neural::Act;
 
 pub struct Gym {
@@ -16,8 +16,9 @@ pub struct Gym {
 }
 
 /// Настройка матча: режим, танков, обучаемых, пополам, сложность (−1 — любая),
-/// учитель, секунд, процент готовых карт, размер случайной карты, метки.
-type Config = [i32; 10];
+/// учитель, секунд, процент готовых карт, размер случайной карты, метки,
+/// урок (0 — обычный матч).
+type Config = [i32; 11];
 
 fn setup(c: &Config) -> Setup {
     Setup {
@@ -31,6 +32,7 @@ fn setup(c: &Config) -> Setup {
         authored: c[7] as u32,
         size: Size::ALL[c[8] as usize],
         calls: c[9] != 0,
+        lesson: (c[10] > 0).then(|| Lesson::ALL[c[10] as usize - 1]),
     }
 }
 

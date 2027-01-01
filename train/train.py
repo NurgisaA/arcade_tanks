@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch.nn import functional as F
-from env import Env, GAINS, config
+from env import Env, GAINS, LESSONS, config
 from model import Net, pick, score
 
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
@@ -26,7 +26,13 @@ REWARDS = {
     "control": dict(BASE, kill=0.5, death=-0.6, point=1.0, score=0.12, lost=-0.12, approach=0.01, answer=0.5,
                     win=1.0, loss=-1.0),
     "royale": dict(BASE, kill=0.6, death=-1.5, win=3.0, pickup=0.1),
+    # Уроки с бафами. За сам ящик не платим: он должен окупиться.
+    "fork": dict(win=1.5, shot=-0.01),
+    "race": dict(win=1.5, shot=-0.01),
+    "heal": dict(BASE, pickup=0.0),
 }
+# Цена каждого решения (десятой доли секунды) в гонке.
+TIME = {"fork": -0.02, "race": -0.02}
 
 
 def matches(stage, n, skill="any"):
@@ -62,17 +68,32 @@ def matches(stage, n, skill="any"):
                [solo(mode="royale", tanks=10, learners=4, size="large")] * (n // 16)
     if stage == "all":
         return sum((matches(s, n // 4, skill) for s in ("duel", "team", "ctf", "control", "royale")), [])
+    if stage == "lessons":
+        # Четверть опыта — уроки, остальное — обычные бои, чтобы не разучиться воевать.
+        fights = matches("mix", n, skill)
+        k = sum(c[2] for c in fights) // 3
+        modes = ["teams", "ctf", "control"]
+        race = lambda name, n: [config(modes[i % 3], 1, 1, secs=45, authored=0, calls=False, lesson=name) for i in range(n)]
+        return fights + race("fork", k * 2 // 5) + race("race", k * 2 // 5) + [heal()] * (k // 5)
     raise SystemExit(f"нет этапа {stage}")
 
 
+def heal():
+    return config("ffa", 2, 1, skill="hard", secs=60, authored=0, calls=False, lesson="heal")
+
+
 STAGE_MODE = {0: "duel", 1: "team", 2: "ctf", 3: "control", 4: "royale"}
+
+
+def stage_of(c):
+    return LESSONS[int(c[10])] or STAGE_MODE[int(c[0])]
 
 
 def reward_table(env):
     """Веса наград для каждого обучаемого — по режиму его матча."""
     w = np.zeros((env.n, len(GAINS)), np.float32)
     for k, m in enumerate(env.match):
-        for name, v in REWARDS[STAGE_MODE[int(env.configs[m, 0])]].items():
+        for name, v in REWARDS[stage_of(env.configs[m])].items():
             w[k, G[name]] = v
     return torch.tensor(w, device=DEV)
 
@@ -133,6 +154,34 @@ def exam(net, setups, minutes=1, seed=10**9, greedy=False, foe=None, threads=6):
     out.update({k: float(t[G[k]] / len(mine)) for k in ("kill", "dealt", "pickup", "build", "capture", "point", "shot", "answer")})
     out["share"] = out["win"] / max(1e-9, out["win"] + out["loss"])
     return {k: round(v, 3) for k, v in out.items()}
+
+
+@torch.no_grad()
+def lessons(net, n=1500, seed=5 * 10**9):
+    """Верно ли сеть решает, брать ли баф: доля взявших по каждому виду задач."""
+    answers = ["крюк не окупится", "крюк окупится", "всё равно", "по дороге", "баф бесполезен"]
+    for name in ("fork", "race", "heal"):
+        modes = ["teams", "ctf", "control"]
+        setups = [heal() if name == "heal" else
+                  config(modes[k % 3], 1, 1, secs=45, authored=0, calls=False, lesson=name) for k in range(n)]
+        env = Env(setups, seed)
+        over, steps = np.zeros(n, bool), np.zeros(n)
+        took, won, answer = np.zeros(n), np.zeros(n), np.zeros(n, int)
+        while not over.all():
+            grid, facts, _ = look(env)
+            env.step(pick(net(grid, facts)[0])[0].cpu().numpy())
+            now = ~over
+            steps[now] += 1
+            took[now] += env.gains[now, G["pickup"]]
+            ended = now & (env.done == 2)
+            won[ended], answer[ended] = env.gains[ended, G["win"]], env.label[ended, 0]
+            over |= ended
+        env.close()
+        for k, text in enumerate(answers):
+            m = answer == k
+            if m.any():
+                print(f"{name}: {text}: задач {m.sum()}, взял {100 * (took[m] > 0).mean():.0f}%, "
+                      f"справился {100 * won[m].mean():.0f}%, секунд {steps[m].mean() / 10:.1f}", flush=True)
 
 
 EXAMS = {
@@ -213,6 +262,7 @@ def play(a):
     teacher = load(a.init) if a.init and a.leash > 0 else None
     env = Env(matches(a.stage, a.matches), a.seed, a.threads)
     W = reward_table(env)
+    tick = torch.tensor([TIME.get(stage_of(env.configs[m]), 0.0) for m in env.match], device=DEV)
     opt = torch.optim.Adam(net.parameters(), a.lr, eps=1e-5)
     T, N = a.steps, env.n
     # Прошлые версии: в части матчей «с собой» вторую сторону играют они.
@@ -250,7 +300,7 @@ def play(a):
                 acts[t], logp[t], alive[t] = act.to(torch.uint8), lp, (live & ~ghost).float()
                 env.step(act.cpu().numpy())
                 r = torch.from_numpy(env.gains).to(DEV)
-                reward[t] = (r * W).sum(1)
+                reward[t] = (r * W).sum(1) + tick
                 # Ничья — почти поражение, иначе две осторожные сети ждут друг друга.
                 even = (env.done == 2) & (env.gains[:, G["win"]] + env.gains[:, G["loss"]] == 0)
                 reward[t] -= a.draw * torch.from_numpy(even).to(DEV).float()
@@ -357,7 +407,7 @@ def demos(net, stage, folder, tries=40, keep=2, skill="hard", tag=""):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("what", choices=["copy", "play", "exam"])
+    p.add_argument("what", choices=["copy", "play", "exam", "lessons"])
     p.add_argument("--stage", default="duel"); p.add_argument("--init"); p.add_argument("--out", type=Path)
     p.add_argument("--minutes", type=float, default=30); p.add_argument("--seed", type=int, default=1)
     p.add_argument("--threads", type=int, default=6); p.add_argument("--matches", type=int, default=512)
@@ -377,6 +427,8 @@ def main():
         copy(a)
     elif a.what == "play":
         play(a)
+    elif a.what == "lessons":
+        lessons(load(a.init))
     else:
         net = load(a.init)
         for s in a.stage.split(","):

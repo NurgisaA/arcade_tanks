@@ -5,6 +5,11 @@ use super::neural::{Act, EVERY, FACTS, GRID};
 use super::*;
 use crate::record::Recorder;
 
+#[path = "lessons.rs"]
+mod lessons;
+pub use lessons::Lesson;
+use lessons::Task;
+
 /// Настройки матча.
 #[derive(Clone, Debug)]
 pub struct Setup {
@@ -25,6 +30,8 @@ pub struct Setup {
     pub size: Size,
     /// Ставить ли случайные метки.
     pub calls: bool,
+    /// Урок вместо обычного матча.
+    pub lesson: Option<Lesson>,
 }
 
 /// Что случилось с танком за шаг; веса наград назначает обучение.
@@ -51,6 +58,7 @@ pub struct Arena {
     maps: Arc<Vec<MapData>>,
     game: Game,
     ids: Vec<u32>,
+    task: Task,
     rng: StdRng,
     demo: Option<Recorder>,
     /// Законченная запись последнего матча.
@@ -73,9 +81,9 @@ pub struct Slot<'a> {
 impl Arena {
     pub fn new(setup: Setup, maps: Arc<Vec<MapData>>, seed: u64) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
-        let game = Self::start(&setup, &maps, &mut rng);
+        let (game, task) = Self::start(&setup, &maps, &mut rng);
         let ids = Self::learners(&setup, &game);
-        Self { setup, maps, game, ids, rng, demo: None, ready: None, record: false }
+        Self { setup, maps, game, ids, task, rng, demo: None, ready: None, record: false }
     }
 
     pub fn configure(&mut self, setup: Setup) {
@@ -97,7 +105,7 @@ impl Arena {
         ids
     }
 
-    fn start(s: &Setup, maps: &[MapData], rng: &mut StdRng) -> Game {
+    fn start(s: &Setup, maps: &[MapData], rng: &mut StdRng) -> (Game, Task) {
         let fits = |m: &&MapData| match s.mode {
             Mode::Ctf => m.bases.is_some(),
             Mode::Royale => m.w >= 60,
@@ -130,11 +138,12 @@ impl Arena {
         g.timer = if s.mode == Mode::Royale { g.round_ticks() } else { s.secs * SEC };
         g.events.clear();
         g.events.push(Event::RoundStart);
-        g
+        let task = s.lesson.map_or_else(Task::default, |l| g.lesson(l, Self::learners(s, &g)[0], rng));
+        (g, task)
     }
 
     fn restart(&mut self) {
-        self.game = Self::start(&self.setup, &self.maps, &mut self.rng);
+        (self.game, self.task) = Self::start(&self.setup, &self.maps, &mut self.rng);
         self.ids = Self::learners(&self.setup, &self.game);
         self.demo = None;
         if self.record {
@@ -183,7 +192,11 @@ impl Arena {
                 continue;
             }
             let Some(mut brain) = self.game.tanks[i].bot.take() else { continue };
-            let order = if brain.watched { Default::default() } else { self.game.order(i, &mut brain) };
+            let order = match self.task.goal {
+                Some(goal) => (Some(goal), None),
+                None if brain.watched => Default::default(),
+                None => self.game.order(i, &mut brain),
+            };
             let mut mind = brain.mind.take().unwrap_or_default();
             mind.listen(order);
             let goal = brain.watched.then_some(brain.goal()).flatten();
@@ -239,6 +252,11 @@ impl Arena {
                     _ => {}
                 }
             }
+            if self.setup.lesson.is_some() {
+                if let Some(w) = self.game.lesson_end(&self.task, self.ids[0]) {
+                    (winners, over) = (w, true);
+                }
+            }
             self.film();
             if over {
                 break;
@@ -283,6 +301,9 @@ impl Arena {
             s.gains.copy_from_slice(&gains);
             *s.done = if over { 2 } else { died as u8 };
             s.label.copy_from_slice(&[t.done.go, t.done.fire as u8, t.done.build as u8]);
+            if self.setup.lesson.is_some() {
+                s.label[0] = self.task.answer;
+            }
         }
         if over {
             let report = self.game.report().unwrap_or_default();
