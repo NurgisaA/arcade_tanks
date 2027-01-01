@@ -207,6 +207,7 @@ const handlers = {
     $('feed').replaceChildren();
     $('log').replaceChildren();
     $('b-call').hidden = !teamsIn(mode);
+    $('calls-keys').hidden = !teamsIn(mode);
     show('battle');
     stopControls();
     core.x.input(9, false, seconds());
@@ -476,6 +477,26 @@ function openHelp() {
   dialog('help', el('h2', { textContent: 'Управление' }),
     el('div', { className: 'keys' }, ...keys.flatMap(([k, t]) => [el('b', { textContent: k }), span(t)])),
     el('h2', { textContent: 'Ящики' }), el('div', { className: 'legend' }, ...legend), foot(closing()));
+}
+
+// Всё, что на телефоне не поместилось у пальцев: класс, счёт, помощь, выход.
+function openGameMenu() {
+  const classes = about.classes.map((c) => {
+    const b = el('button', {
+      textContent: c.title,
+      onclick: () => { setClass(c.id); $('dialog').close(); toast(`${c.title}: со следующего появления`); },
+    });
+    b.setAttribute('aria-pressed', c.id === app.cls);
+    return b;
+  });
+  dialog('menu', el('h2', { textContent: 'Меню' }),
+    el('h2', { textContent: 'Класс танка' }), el('div', { className: 'chips' }, ...classes),
+    el('div', { className: 'chips menu-list' },
+      el('button', { textContent: 'Счёт', onclick: openRoster }),
+      el('button', { textContent: 'Помощь', onclick: openHelp }),
+      el('button', { textContent: 'Масштаб', onclick: () => { $('dialog').close(); nextZoom(); } }),
+      el('button', { textContent: 'Выйти из боя', onclick: askExit })),
+    foot(closing()));
 }
 
 function askExit() {
@@ -774,7 +795,11 @@ async function main() {
     chat: () => openChat(teamsIn(match.mode)), react: () => openMenu('reactions'), call: () => openMenu('calls'),
   };
   for (const [id, act] of Object.entries(buttons)) $('b-' + id).onclick = (e) => { e.currentTarget.blur(); act(); };
-  $('top').onclick = openRoster;
+  $('t-react').onclick = () => openMenu('reactions');
+  $('t-chat').onclick = () => openChat(teamsIn(match.mode));
+  $('t-menu').onclick = openGameMenu;
+  $('calls-keys').replaceChildren(...about.calls.map((c) =>
+    el('button', { textContent: c.title, onclick: () => send({ Call: c.id }) })));
   $('dialog').onclick = (e) => { if (e.target === $('dialog')) $('dialog').close(); };
   drawChoices();
   setupTouch();

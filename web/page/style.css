@@ -79,7 +79,7 @@ tr.own { background: rgba(255, 200, 110, .12); }
 #gun span { color: var(--dim); }
 #effects { display: flex; flex-wrap: wrap; gap: .1rem .6rem; max-width: 13rem; }
 #effects:empty { display: none; }
-#top { position: absolute; top: calc(.6rem + var(--t)); left: 50%; transform: translateX(-50%); display: flex; gap: .7rem; align-items: center; padding: .3rem .8rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#top { pointer-events: none; position: absolute; top: calc(.6rem + var(--t)); left: 50%; transform: translateX(-50%); display: flex; gap: .7rem; align-items: center; padding: .3rem .8rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 #top b { font-size: 1.15rem; }
 #top .ping { font-size: .8rem; }
 #corner { position: absolute; right: calc(.6rem + var(--r)); top: calc(.6rem + var(--t)); width: 11.5rem; pointer-events: none; }
@@ -95,7 +95,7 @@ tr.own { background: rgba(255, 200, 110, .12); }
 #menu .emoji { font-size: 1.4rem; line-height: 1; }
 #bar { position: absolute; left: calc(.6rem + var(--l)); bottom: calc(.6rem + var(--b)); display: flex; gap: .35rem; }
 #bar button { background: rgba(21, 23, 31, .85); font-size: .88rem; padding: .3rem .7rem; }
-#stick-zone, #fire, #build { display: none; }
+#stick-zone, #fire, #build, #t-icons, #t-menu, #calls-keys { display: none; }
 
 /* ------------------------------------------------------------ касания */
 .touch #stick-zone { display: block; position: absolute; left: 0; bottom: 0; width: 50%; height: 78%; touch-action: none; }
@@ -116,6 +116,15 @@ tr.own { background: rgba(255, 200, 110, .12); }
 .touch #menu { bottom: auto; top: 34%; }
 .touch #menu button { min-height: 3.2rem; min-width: 3.4rem; }
 .touch #menu kbd { display: none; }
+
+.touch #bar { display: none; }
+.touch #t-icons { display: flex; gap: .35rem; margin-top: .15rem; pointer-events: auto; }
+.touch #t-icons button { width: 2.4rem; min-height: 2.4rem; padding: 0; font-size: 1.1rem; line-height: 1; background: rgba(21, 23, 31, .85); }
+.touch #t-menu { display: block; width: 100%; min-height: 2.2rem; margin-bottom: .4rem; padding: .2rem; font-size: .88rem; background: rgba(21, 23, 31, .85); pointer-events: auto; }
+.touch #calls-keys { display: flex; position: absolute; right: calc(.6rem + var(--r)); bottom: calc(9.6rem + var(--b)); gap: .3rem; width: 14rem; }
+.touch #calls-keys button { flex: 1 1 0; min-width: 0; min-height: 2.6rem; padding: .2rem .25rem; font-size: .8rem; background: rgba(21, 23, 31, .85); }
+.menu-list { margin-top: .6rem; }
+.menu-list button { flex: 1 1 40%; }
 
 /* Телефон боком: высоты мало, кнопки — в ряд под верхним краем. */
 @media (max-height: 500px) {

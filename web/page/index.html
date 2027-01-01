@@ -60,12 +60,14 @@
   <canvas id="field"></canvas>
   <div id="me" class="panel">
     <div id="hp"></div>
+    <div id="t-icons"><button id="t-react" aria-label="Реакция">😀</button><button id="t-chat" aria-label="Чат">💬</button></div>
     <div id="gun"></div>
     <div id="stock"></div>
     <div id="effects"></div>
   </div>
-  <button id="top" class="panel" aria-label="Таблица игроков"></button>
+  <div id="top" class="panel"></div>
   <div id="corner">
+    <button id="t-menu" aria-label="Меню">☰ Меню</button>
     <canvas id="minimap"></canvas>
     <div id="feed"></div>
   </div>
@@ -73,6 +75,7 @@
   <div id="log" class="log"></div>
   <form id="chat" hidden><span id="chat-to"></span><input aria-label="Сообщение" enterkeyhint="send"><button>Отправить</button></form>
   <div id="menu" class="panel" hidden></div>
+  <div id="calls-keys" role="group" aria-label="Метки"></div>
   <div id="bar">
     <button id="b-exit">Выйти</button>
     <button id="b-help">Помощь</button>
