@@ -1915,3 +1915,56 @@ fn neural_bots_answer_a_call() {
     println!("приехал: с меткой {with}, без неё {without} из 12");
     assert!(with >= 4 && with > without + 2, "{with} и {without}");
 }
+
+/// Подбирает ли сеть бафы и сколько времени ходит с ними: cargo test --release pickups_measure -- --ignored --nocapture
+#[test]
+#[ignore = "замер, а не проверка"]
+fn pickups_measure() {
+    for mode in [Mode::Teams, Mode::Control] {
+        let play = |seed: u64| {
+            let side = [Team::Red, Team::Blue][(seed % 2) as usize];
+            let other = [Team::Blue, Team::Red][(seed % 2) as usize];
+            let spec = |team, skill| BotSpec { team, skill, class: None };
+            let crew = [vec![spec(side, Skill::Neuro); 4], vec![spec(other, Skill::Hard); 4]].concat();
+            let mut g = Game::new(mode, 0, MapSource::Random(Size::Medium), 900 + seed).with_crew(&crew);
+            // [сеть: подборы, тики, тики с бафом, тики живыми] и то же для правил
+            let mut acc = [[0u64; 4]; 2];
+            for _ in 0..10 * 60 * SEC {
+                g.step();
+                for t in g.tanks.iter().filter(|t| t.alive) {
+                    let row = &mut acc[usize::from(!t.bot.as_ref().is_some_and(|b| b.neural()))];
+                    row[1] += 1;
+                    row[2] += u64::from(PickupKind::ALL.iter().any(|k| t.has(*k)));
+                }
+                if g.events.drain(..).any(|e| matches!(e, Event::RoundEnd { .. })) {
+                    break;
+                }
+            }
+            for t in &g.tanks {
+                let row = &mut acc[usize::from(!t.bot.as_ref().is_some_and(|b| b.neural()))];
+                row[0] += t.tally.picked as u64;
+                row[3] += 1;
+            }
+            acc
+        };
+        let play = &play;
+        let all: Vec<[[u64; 4]; 2]> = std::thread::scope(|s| {
+            let jobs: Vec<_> =
+                (0..6).map(|k| s.spawn(move || (k..48).step_by(6).map(play).collect::<Vec<_>>())).collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        });
+        for (name, i) in [("сеть", 0usize), ("правила", 1)] {
+            let sum = all.iter().fold([0u64; 4], |mut s, a| {
+                for k in 0..4 {
+                    s[k] += a[i][k];
+                }
+                s
+            });
+            println!(
+                "{mode:?} {name}: подборов на бойца {:.2}, доля времени с бафом {:.1}%",
+                sum[0] as f64 / sum[3].max(1) as f64,
+                100.0 * sum[2] as f64 / sum[1].max(1) as f64
+            );
+        }
+    }
+}
