@@ -277,6 +277,7 @@ export class Field {
 
     if (!state.watch) this.fogOver(X, Y);
     snap.points.forEach((p, i) => this.point(p, i, X, Y, k));
+    if (snap.flags.length) map.bases?.forEach((b, i) => this.base(b, COLORS[i ? 'Blue' : 'Red'], ox, oy));
     if (snap.you.site) {
       const [[tx, ty], done] = snap.you.site;
       g.strokeStyle = '#ffc86e';
@@ -414,6 +415,17 @@ export class Field {
     g.imageSmoothingEnabled = true;
     g.drawImage(fog, X(0), Y(0), map.w * this.size, map.h * this.size);
     g.imageSmoothingEnabled = false;
+  }
+
+  // Место флага: рамка 3×3 клетки цвета команды.
+  base([tx, ty], col, ox, oy) {
+    const { g, size } = this;
+    const w = Math.max(2, size / 12);
+    const [x, y, s] = [(tx - 1) * size + ox, (ty - 1) * size + oy, 3 * size];
+    g.fillStyle = g.strokeStyle = col; g.lineWidth = w;
+    g.globalAlpha = 0.16; g.fillRect(x, y, s, s);
+    g.globalAlpha = 0.75; g.strokeRect(x + w / 2, y + w / 2, s - w, s - w);
+    g.globalAlpha = 1;
   }
 
   point(p, i, X, Y, k) {

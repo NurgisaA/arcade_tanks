@@ -5,7 +5,7 @@
 //! стоит у края. Пандус — открытый склон: через него видно в обе стороны.
 
 use crate::motion::Ground;
-use crate::{Dir, Tile, TILE};
+use crate::{Dir, FlagView, PointView, Team, Tile, POINT_RADIUS, TILE};
 
 type Cell = (i32, i32);
 
@@ -13,6 +13,35 @@ type Cell = (i32, i32);
 const EDGE: i32 = 7;
 /// Круг, видимый вокруг любого танка, в пикселях. Дальний обзор — только вперёд.
 const AROUND: i32 = 24;
+
+/// Насколько видно вокруг своего флага, пока он на базе, в пикселях.
+const FLAG_SIGHT: i32 = 25;
+
+/// Круг, где команда видит всё, даже если рядом никого нет: стены не мешают.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Post {
+    pub at: (i32, i32),
+    pub radius: i32,
+}
+
+impl Post {
+    pub fn covers(&self, (x, y): (i32, i32)) -> bool {
+        (x - self.at.0).pow(2) + (y - self.at.1).pow(2) <= self.radius.pow(2)
+    }
+
+    /// Посты команды: свой флаг на базе и занятые точки.
+    pub fn of<'a>(
+        team: Team,
+        flags: &'a [FlagView],
+        points: &'a [PointView],
+    ) -> impl Iterator<Item = Post> + 'a {
+        let flags = flags.iter().filter(move |f| f.home && f.team == team);
+        let points = points.iter().filter(move |p| p.owner == team);
+        flags
+            .map(|f| Post { at: (f.x as i32, f.y as i32), radius: FLAG_SIGHT })
+            .chain(points.map(|p| Post { at: (p.x2 as i32 / 2, p.y2 as i32 / 2), radius: POINT_RADIUS }))
+    }
+}
 
 fn cell_of((x, y): (i32, i32)) -> Cell {
     (x.div_euclid(TILE), y.div_euclid(TILE))

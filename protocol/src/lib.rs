@@ -14,7 +14,7 @@ pub mod motion;
 pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 17;
+pub const VERSION: u16 = 18;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -469,6 +469,15 @@ impl Loot {
     }
 }
 
+/// Чьими глазами смотрит игрок в командных режимах.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Vision {
+    /// Только своими.
+    Own,
+    /// Всей команды, а ещё видно вокруг своего флага на базе и на своих точках.
+    Team,
+}
+
 /// Условия боя, которые выбирает создатель комнаты.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Rules {
@@ -490,6 +499,8 @@ pub struct Rules {
     pub pauses: bool,
     /// Пускать ли наблюдателей.
     pub watch: bool,
+    /// Обзор; `None` — как задано в карте, а если и там не задано, то общий.
+    pub vision: Option<Vision>,
 }
 
 impl Rules {
@@ -504,6 +515,7 @@ impl Rules {
             manual: false,
             pauses: true,
             watch: true,
+            vision: None,
         }
     }
 
@@ -793,6 +805,8 @@ pub struct You {
     pub cam_dir: Dir,
     pub cam_up: bool,
     pub view: i16,
+    /// Обзор общий с командой: туман рисуют по глазам всех своих.
+    pub shared: bool,
 }
 
 /// Состояние своей пушки.

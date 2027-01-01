@@ -1114,7 +1114,8 @@ impl Match {
                     range: s.you.view as i32,
                 };
                 let dt = now.duration_since(self.lit_at).as_secs_f32();
-                self.fog.update(map, eye, dt);
+                let (eyes, posts) = crate::fog::team_eyes(map, s, eye);
+                self.fog.update(map, &eyes, &posts, dt);
                 let (dx, dy) = eye.dir.delta();
                 let turn = 1.0 - (-dt / LOOK).exp();
                 self.look.0 += ((dx * eye.range) as f32 - self.look.0) * turn;

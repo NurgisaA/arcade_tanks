@@ -512,6 +512,8 @@ function openCreate() {
   const goalBox = el('label', {}, goalText, goal);
   const respawn = slider((n) => `Возвращение подбитого: через ${n} с`, 1, 30, usual.respawn);
   const loot = pick(named(about.loot), usual.loot);
+  const vision = pick([['', 'как в карте (обычно общий)'], ['Team', 'общий с командой'], ['Own', 'у каждого свой']], usual.vision ?? '');
+  const visionBox = label('Обзор', vision);
   const manual = check('Начинаю бой сам: кнопкой или командой /start', usual.manual);
   const pauses = check('Можно ставить паузу: кнопкой или командой /pause', usual.pauses);
   const watching = check('Пускать наблюдателей', usual.watch);
@@ -520,11 +522,13 @@ function openCreate() {
     seats: seats.value, warmup: warmup.value, minutes: minutes.value, respawn: respawn.value, loot: loot.value,
     goal: goal.value && mode.value !== 'Royale' ? Math.min(1000, Math.max(1, Math.round(Number(goal.value)))) : null,
     manual: manual.input.checked, pauses: pauses.input.checked, watch: watching.input.checked,
+    vision: vision.value || null,
   });
   const redraw = () => {
     const royale = mode.value === 'Royale';
     for (const box of [minutes.box, goalBox, respawn.box]) box.hidden = royale;
     warmup.box.hidden = manual.input.checked;
+    visionBox.hidden = !teamsIn(mode.value);
     goalText.textContent = `Для победы ${GOAL[mode.value] ?? ''}`;
     goal.placeholder = info().goal ? `обычно ${info().goal}` : 'обычно зависит от числа точек';
     const short = !royale && (goal.value || minutes.value < info().rules.minutes);
@@ -560,7 +564,7 @@ function openCreate() {
   } }, el('h2', { textContent: 'Новый бой' }),
   label('Режим', mode), label('Карта', map), label('Своя карта из файла', upload), label('Название', name),
   section('Боты', true, label('Состав', kind), fill, crewBox),
-  section('Условия победы', true, goalBox, minutes.box, respawn.box, label('Бафы на карте', loot)),
+  section('Условия победы', true, goalBox, minutes.box, respawn.box, label('Бафы на карте', loot), visionBox),
   section('Лобби', true, seats.box, manual.box, warmup.box, pauses.box, watching.box),
   note, foot(closing('Отмена', ''), el('button', { className: 'main', textContent: 'Создать и играть' })));
   dialog('create', form);
@@ -978,7 +982,7 @@ const heat = (you) => (you.class !== 'Assault' ? 0
   : you.gun.wait ? 1 : 1 - you.gun.left / about.classes.find((c) => c.id === 'Assault').burst);
 
 // Что лежит поверх поля: там стрелок к дальним целям не видно.
-const OVER = ['me', 'top', 'b-start', 'b-pause', 't-menu', 'minimap', 'watch', 'calls-keys', 'bar', 'stick', 'fire', 'build'];
+const OVER = ['me', 'top', 'feed', 'b-start', 'b-pause', 't-menu', 'minimap', 'watch', 'calls-keys', 'bar', 'stick', 'fire', 'build'];
 const covers = () => OVER.map((id) => $(id).getBoundingClientRect()).filter((r) => r.width && r.height)
   .map((r) => [r.left, r.top, r.right, r.bottom].map((v) => v * field.dpr));
 

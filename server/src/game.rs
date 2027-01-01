@@ -5,7 +5,7 @@
 
 use crate::map::Map;
 use protocol::motion::Ground;
-use protocol::sight::{Eye, Flight};
+use protocol::sight::{Eye, Flight, Post};
 use protocol::*;
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use std::collections::HashMap;
@@ -323,6 +323,8 @@ pub struct Game {
     pub map: Map,
     source: MapSource,
     rules: Rules,
+    /// Враги, которых сейчас видит команда красных и синих.
+    spotted: [Vec<u32>; 2],
     /// Создатель комнаты велел начинать.
     go: bool,
     /// Сколько тактов ещё стоит пауза.
@@ -368,6 +370,7 @@ impl Game {
             map: Map::empty(16, 12),
             source,
             rules: Rules::usual(mode),
+            spotted: Default::default(),
             go: false,
             paused: 0,
             fill: fill.min(MAX_FILL) as usize,
@@ -833,6 +836,7 @@ impl Game {
         self.pickups_tick();
         self.flags_tick();
         self.points_tick();
+        self.spot();
         if self.is_playing() {
             self.elapsed += 1;
             self.zone_tick();
@@ -1461,9 +1465,64 @@ impl Game {
         dx * dx + dy * dy <= r * r
     }
 
-    /// Видит ли наблюдатель танк. Ботов ограничивает то же правило.
+    /// Общий ли у команд обзор: решает комната, потом карта.
+    fn shared(&self) -> bool {
+        self.mode.has_teams() && self.rules.vision.or(self.map.vision) != Some(Vision::Own)
+    }
+
+    fn flag_views(&self) -> Vec<FlagView> {
+        let view = |f: &Flag| FlagView {
+            team: f.team,
+            x: f.pos.0 as i16,
+            y: f.pos.1 as i16,
+            home: f.at_home(),
+            carrier: f.carrier,
+        };
+        self.flags.iter().map(view).collect()
+    }
+
+    fn point_views(&self) -> Vec<PointView> {
+        self.points.iter().map(ControlPoint::view).collect()
+    }
+
+    fn posts(&self, team: Team) -> Vec<Post> {
+        let (flags, points) = (self.flag_views(), self.point_views());
+        Post::of(team, &flags, &points).collect()
+    }
+
+    /// Раз в такт: кого видит каждая команда глазами всех своих и с постов.
+    fn spot(&mut self) {
+        if !self.shared() {
+            self.spotted = Default::default();
+            return;
+        }
+        self.spotted = [Team::Red, Team::Blue].map(|team| {
+            let crew: Vec<(&Tank, Eye)> =
+                self.tanks.iter().filter(|t| t.alive && t.team == team).map(|t| (t, self.eye(t))).collect();
+            let posts = self.posts(team);
+            let open = |t: &Tank| {
+                let (x, y) = t.center();
+                posts.iter().any(|p| p.covers((x, y))) && !self.covert(t)
+            };
+            let seen = |t: &&Tank| open(t) || crew.iter().any(|(me, eye)| self.sees_with(me, eye, t));
+            self.tanks.iter().filter(|t| t.alive && t.team != team).filter(seen).map(|t| t.id).collect()
+        });
+    }
+
+    /// Прячется ли танк: в кустах или под невидимостью, пока не выстрелил.
+    fn covert(&self, t: &Tank) -> bool {
+        let (x, y) = t.center();
+        t.reveal == 0 && (t.has(PickupKind::Ghost) || self.map.tile_at_px(x, y) == Tile::Bush)
+    }
+
+    /// Видит ли наблюдатель танк, сам или глазами команды. Ботов ограничивает то
+    /// же правило.
     fn sees(&self, viewer: &Tank, t: &Tank) -> bool {
-        self.sees_with(viewer, &self.eye(viewer), t)
+        self.team_sees(viewer, t) || self.sees_with(viewer, &self.eye(viewer), t)
+    }
+
+    fn team_sees(&self, viewer: &Tank, t: &Tank) -> bool {
+        viewer.team.index().is_some_and(|k| self.spotted[k].contains(&t.id))
     }
 
     /// `eye` — чьими глазами смотрим: выбывший видит то же, что и тот, за кем
@@ -1479,9 +1538,7 @@ impl Game {
         if (x, y) == cam {
             return true; // за ним и наблюдаем
         }
-        let cover = t.has(PickupKind::Ghost) || self.map.tile_at_px(x, y) == Tile::Bush;
-        let hidden = t.reveal == 0 && cover;
-        (!hidden || (x - cam.0).abs().max((y - cam.1).abs()) <= BUSH_SPOT)
+        (!self.covert(t) || (x - cam.0).abs().max((y - cam.1).abs()) <= BUSH_SPOT)
             && eye.sees_tank(&self.map, (x, y), t.up)
     }
 
@@ -1500,8 +1557,15 @@ impl Game {
         }
         let secs = |t: u32| t.div_ceil(SEC) as u8;
         let cam = eye.at;
-        let near = |x: i32, y: i32| Self::in_reach(&eye, x, y);
-        let lit = |x: i32, y: i32| eye.sees_any(&self.map, (x, y));
+        let (mut eyes, mut posts) = (vec![eye], vec![]);
+        if self.shared() {
+            let mates = self.tanks.iter().filter(|t| t.alive && t.team == me.team && t.id != id);
+            eyes.extend(mates.map(|t| self.eye(t)));
+            posts = self.posts(me.team);
+        }
+        let posted = |at| posts.iter().any(|p| p.covers(at));
+        let near = |x: i32, y: i32| eyes.iter().any(|e| Self::in_reach(e, x, y)) || posted((x, y));
+        let lit = |x: i32, y: i32| eyes.iter().any(|e| e.sees_any(&self.map, (x, y))) || posted((x, y));
         Some(Snapshot {
             tick: self.tick,
             phase: self.phase.clone(),
@@ -1532,27 +1596,18 @@ impl Game {
                 cam_dir: eye.dir,
                 cam_up: eye.up,
                 view: eye.range as i16,
+                shared: self.shared(),
             },
             tanks: self
                 .tanks
                 .iter()
-                .filter(|t| t.alive && self.sees_with(me, &eye, t))
+                .filter(|t| t.alive && (self.team_sees(me, t) || self.sees_with(me, &eye, t)))
                 .map(tank_view)
                 .collect(),
             bullets: self.bullets.iter().filter(|b| lit(b.x, b.y)).map(bullet_view).collect(),
             pickups: self.pickups.iter().filter(|p| near(p.x, p.y)).map(pickup_view).collect(),
-            flags: self
-                .flags
-                .iter()
-                .map(|f| FlagView {
-                    team: f.team,
-                    x: f.pos.0 as i16,
-                    y: f.pos.1 as i16,
-                    home: f.at_home(),
-                    carrier: f.carrier,
-                })
-                .collect(),
-            points: self.points.iter().map(ControlPoint::view).collect(),
+            flags: self.flag_views(),
+            points: self.point_views(),
             zone: self.zone(),
             fx: self.fx.iter().filter(|f| lit(f.x as i32, f.y as i32)).copied().collect(),
         })

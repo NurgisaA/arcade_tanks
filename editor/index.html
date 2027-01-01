@@ -37,6 +37,7 @@ p.note { color:var(--dim); font-size:12px; margin:6px 0 0; }
 <header>
   <h1>Редактор карт</h1>
   <label>Название <input id="name" maxlength="20" size="16"></label>
+  <label>Обзор команды <select id="vision"><option value="">по умолчанию</option><option value="team">общий</option><option value="own">у каждого свой</option></select></label>
   <span class="row"><input id="w" type="number" min="16" max="120" aria-label="Ширина">×<input id="h" type="number" min="12" max="90" aria-label="Высота"><button id="resize">Изменить размер</button></span>
   <span class="row"><button id="undo" title="Ctrl+Z">Отменить</button><button id="redo" title="Ctrl+Y">Вернуть</button></span>
   <span class="row" style="margin-left:auto"><button id="new">Новая</button><button id="open">Открыть</button><button id="text">Текст</button><button id="save" class="main">Сохранить файл</button></span>
@@ -68,25 +69,30 @@ const LIMIT = { w:[16,120], h:[12,90] };
 
 function blank(w, h, name = "Моя карта") {
   const n = w * h;
-  return { name, w, h, t:Array(n).fill("."), high:Array(n).fill(false), zone:Array(n).fill(""), R:null, B:null, points:[] };
+  return { name, w, h, t:Array(n).fill("."), high:Array(n).fill(false), zone:Array(n).fill(""), R:null, B:null, points:[], vision:"" };
 }
 const clone = m => ({ ...m, t:[...m.t], high:[...m.high], zone:[...m.zone], points:m.points.map(p => [...p]) });
 
 function sizeError(w, h) { return `размер ${w}×${h}, а можно от 16×12 до 120×90`; }
 
 function parse(text) {
-  const rows = [], relief = []; let name = "Без названия", into = rows, layered = false;
+  const rows = [], relief = []; let name = "Без названия", vision = "", into = rows, layered = false;
   for (let line of text.replace(/\r/g, "").split("\n")) {
     line = line.trimEnd();
     if (line.startsWith(";") || (!rows.length && !line)) continue;
     if (line === "high:" && !layered) { into = relief; layered = true; continue; }
     if (!rows.length && line.startsWith("name:")) { name = line.slice(5).trim(); continue; }
+    if (!rows.length && line.startsWith("vision:")) {
+      vision = line.slice(7).trim();
+      if (!["team", "own"].includes(vision)) throw Error(`vision: бывает team или own, а не «${vision}»`);
+      continue;
+    }
     into.push([...line]);
   }
   for (const r of [rows, relief]) while (r.length && !r[r.length - 1].length) r.pop();
   const w = Math.max(0, ...rows.map(r => r.length)), h = rows.length;
   if (w > 120 || h > 90) throw Error(sizeError(w, h));
-  const m = blank(w, h, name), marks = [[], [], [], [], []];
+  const m = { ...blank(w, h, name), vision }, marks = [[], [], [], [], []];
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const c = rows[y][x] ?? ".", i = y * w + x;
     if (c === " ") continue;
@@ -121,7 +127,7 @@ function format(m) {
     for (const y of new Set([py >> 1, (py + 1) >> 1])) for (const x of new Set([px >> 1, (px + 1) >> 1])) out[at(x, y)] = String(i + 1);
   });
   const rows = a => Array.from({ length:m.h }, (_, y) => a.slice(y * m.w, (y + 1) * m.w).join("")).join("\n");
-  let s = `name: ${m.name}\n${rows(out)}\n`;
+  let s = `name: ${m.name}\n${m.vision ? `vision: ${m.vision}\n` : ""}${rows(out)}\n`;
   if (m.high.includes(true)) s += `high:\n${rows(m.high.map(h => h ? "^" : "."))}\n`;
   return s;
 }
@@ -237,7 +243,7 @@ function apply(m, tool, cells, sym) {
 
 /** Новый размер; содержимое остаётся по центру. */
 function resized(m, w, h) {
-  const n = blank(w, h, m.name), dx = Math.floor((w - m.w) / 2), dy = Math.floor((h - m.h) / 2);
+  const n = { ...blank(w, h, m.name), vision:m.vision }, dx = Math.floor((w - m.w) / 2), dy = Math.floor((h - m.h) / 2);
   const move = ([x, y]) => [x + dx, y + dy], fits = ([x, y]) => x >= 0 && y >= 0 && x < w && y < h;
   for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++) {
     const c = move([x, y]); if (!fits(c)) continue;
@@ -346,7 +352,7 @@ function changed() {
   draw();
 }
 function remember() { undo.push(clone(map)); if (undo.length > 100) undo.shift(); redo = []; }
-function show(m) { map = m; $("name").value = m.name; $("w").value = m.w; $("h").value = m.h; changed(); }
+function show(m) { map = m; $("name").value = m.name; $("vision").value = m.vision; $("w").value = m.w; $("h").value = m.h; changed(); }
 function replace(m) { remember(); show(m); }
 function step(from, to) { if (from.length) { to.push(clone(map)); show(from.pop()); } }
 
@@ -390,6 +396,7 @@ for (const [group, list] of Object.entries(GROUPS)) for (const [id, title] of li
 function mark() { document.querySelectorAll(".tools button").forEach(b => { const on = b.dataset.id === (b.parentElement.id === "brushes" ? brush : tool); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); }); }
 
 $("name").oninput = e => { map.name = e.target.value.trim(); changed(); };
+$("vision").onchange = e => { remember(); map.vision = e.target.value; changed(); };
 $("zoom").oninput = draw; $("sym").onchange = draw;
 $("undo").onclick = () => step(undo, redo); $("redo").onclick = () => step(redo, undo);
 $("resize").onclick = () => {

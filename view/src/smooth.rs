@@ -393,6 +393,7 @@ mod tests {
                 cam_dir: self.body.dir,
                 cam_up: false,
                 view: 70,
+                shared: false,
             };
             let snap = Snapshot {
                 tick: self.tick,

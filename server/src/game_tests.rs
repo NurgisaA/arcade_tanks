@@ -400,6 +400,71 @@ fn vision_depends_on_class() {
 }
 
 #[test]
+fn a_team_shares_its_sight() {
+    let mut g = Game::new(Mode::Ctf, 0, MapSource::Random(Size::Medium), 1);
+    for (id, team) in [(1, Team::Red), (2, Team::Red), (3, Team::Blue)] {
+        g.join(id, format!("p{id}"), Class::Medium, team);
+    }
+    let (me, mate, foe) = (1, 2, 3);
+    for (t, team) in g.tanks.iter_mut().zip([Team::Red, Team::Red, Team::Blue]) {
+        t.team = team;
+    }
+    g.map = Map::empty(80, 40);
+    for (f, home) in g.flags.iter_mut().zip([(27, 152), (352, 27)]) {
+        (f.home, f.pos) = (home, home);
+    }
+    g.pickups.clear();
+    place(&mut g, me, 300, 20, Dir::Right);
+    place(&mut g, mate, 200, 100, Dir::Right);
+    place(&mut g, foe, 230, 100, Dir::Right);
+    let sees = |g: &mut Game, id: u32, whom: u32| {
+        g.spot();
+        g.snapshot(id).unwrap().tanks.iter().any(|t| t.id == whom)
+    };
+    assert!(sees(&mut g, me, foe), "глазами товарища");
+    g.map.vision = Some(Vision::Own);
+    assert!(!sees(&mut g, me, foe), "карта просит свой обзор");
+    g.rules.vision = Some(Vision::Team);
+    assert!(sees(&mut g, me, foe), "комната главнее карты");
+    // Вокруг своего флага видно и без танков, но не дальше круга и не в кустах.
+    let (x, y) = (5 * TILE, 30 * TILE);
+    place(&mut g, foe, x + 20, y, Dir::Right);
+    assert!(sees(&mut g, me, foe), "у флага");
+    place(&mut g, foe, x + 30, y, Dir::Right);
+    assert!(!sees(&mut g, me, foe), "дальше круга");
+    place(&mut g, foe, x + 20, y, Dir::Right);
+    let (tx, ty) = (tank(&g, foe).center().0 / TILE, tank(&g, foe).center().1 / TILE);
+    g.map.set(tx, ty, Tile::Bush);
+    assert!(!sees(&mut g, me, foe), "в кустах не видно");
+    g.map.set(tx, ty, Tile::Floor);
+    g.flags[0].pos = (200, 20);
+    assert!(!sees(&mut g, me, foe), "флаг унесли");
+}
+
+/// Во что обходится общий обзор: такт игры и кадры для всех игроков.
+/// cargo test --release sight_cost -- --ignored --nocapture
+#[test]
+#[ignore = "замер, а не проверка"]
+fn sight_cost() {
+    for vision in [Vision::Own, Vision::Team] {
+        let rules = Rules { vision: Some(vision), ..Rules::usual(Mode::Control) };
+        let mut g = Game::new(Mode::Control, 24, MapSource::Random(Size::Large), 3).with_rules(rules);
+        g.start();
+        let ids: Vec<u32> = g.tanks.iter().map(|t| t.id).collect();
+        let (mut step, mut frames) = (0.0, 0.0);
+        for _ in 0..1500 {
+            let t = std::time::Instant::now();
+            g.step();
+            step += t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            ids.iter().for_each(|id| drop(std::hint::black_box(g.snapshot(*id))));
+            frames += t.elapsed().as_secs_f64();
+        }
+        println!("{vision:?}: такт {:.2} мс, 24 кадра {:.2} мс", step / 1.5, frames / 1.5);
+    }
+}
+
+#[test]
 fn nobody_spawns_in_a_sealed_pocket() {
     let mut g = duel(Mode::Ffa);
     let mut data = Map::empty(20, 14).data();

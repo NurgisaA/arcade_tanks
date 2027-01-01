@@ -12,7 +12,7 @@ use protocol::sight::Eye;
 use protocol::*;
 use serde_json::{json, Value};
 use std::io;
-use view::fog::Fog;
+use view::fog::{team_eyes, Fog};
 use view::smooth::Smooth;
 use view::tiles;
 
@@ -229,7 +229,8 @@ impl<H: Host> Core<H> {
             dir: tank.map_or(you.cam_dir, |t| t.dir),
             range: you.view as i32,
         };
-        self.fog.update(map, eye, (now - self.last).clamp(0.0, 0.1) as f32);
+        let (eyes, posts) = team_eyes(map, &f.snap, eye);
+        self.fog.update(map, &eyes, &posts, (now - self.last).clamp(0.0, 0.1) as f32);
         self.last = now;
         self.light.clear();
         for y in 0..map.h as i32 {

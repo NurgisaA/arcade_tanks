@@ -196,6 +196,7 @@ mod tests {
             cam_dir: Dir::Up,
             cam_up: false,
             view: 70,
+            shared: false,
         };
         let boom = |x: &i16| Fx { kind: FxKind::Hit, x: *x, y: 1 };
         Snapshot {

@@ -1,7 +1,7 @@
 //! Карта: генерация, столкновения, поиск пути.
 
 use protocol::motion::Ground;
-use protocol::{MapData, Tile, TILE};
+use protocol::{MapData, Tile, Vision, TILE};
 use rand::Rng;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -22,6 +22,8 @@ pub struct Map {
     pub spawns: [Vec<(u16, u16)>; 3],
     /// Парные порталы — номера клеток.
     portals: Vec<(usize, usize)>,
+    /// Обзор, который задумал автор карты.
+    pub vision: Option<Vision>,
     /// Клетки, куда можно доехать: только там появляются танки и предметы.
     pub reach: Vec<bool>,
 }
@@ -40,6 +42,7 @@ impl Map {
             high: vec![],
             spawns: Default::default(),
             portals: vec![],
+            vision: None,
             reach: vec![true; n],
         }
     }
@@ -48,6 +51,7 @@ impl Map {
     pub fn from_data(d: &MapData) -> Self {
         let mut m = Self::empty(d.w as i32, d.h as i32);
         m.name = d.name.clone();
+        m.vision = d.vision;
         m.tiles = d.tiles.clone();
         m.reach = d.reachable();
         m.points = d.points_or_auto();
@@ -69,6 +73,7 @@ impl Map {
             points: self.points.clone(),
             high: self.high.clone(),
             spawns: self.spawns.clone(),
+            vision: self.vision,
         }
     }
 

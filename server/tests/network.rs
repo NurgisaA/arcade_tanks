@@ -313,6 +313,7 @@ fn largest_map_fits_the_frame() {
         points: vec![],
         high: vec![true; w as usize * h as usize],
         spawns: [(); 3].map(|_| vec![(w - 1, h - 1); MAX_SPAWNS]),
+        vision: None,
     };
     let msg = ClientMsg::CreateRoom {
         name: "щ".repeat(MAX_ROOM_NAME),

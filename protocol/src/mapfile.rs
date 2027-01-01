@@ -4,7 +4,7 @@
 //! для всего, что прислали по сети.
 
 use crate::motion::Ground;
-use crate::{clean_text, Mode, Tile, POINT_RADIUS, TILE};
+use crate::{clean_text, Mode, Tile, Vision, POINT_RADIUS, TILE};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -37,6 +37,9 @@ pub struct MapData {
     pub high: Vec<bool>,
     /// Клетки появления: красных, синих и общие (для режимов без команд).
     pub spawns: [Vec<(u16, u16)>; 3],
+    /// Какой обзор задумал автор; `None` — без разницы.
+    #[serde(default)]
+    pub vision: Option<Vision>,
 }
 
 /// Размер случайной карты.
@@ -107,9 +110,11 @@ impl MapData {
         MapInfo { name: self.name.clone(), w: self.w, h: self.h, flags: self.bases.is_some() }
     }
 
-    /// Разбор текстового файла. Строка `name: …` необязательна, `;` — комментарий.
+    /// Разбор текстового файла. Строки `name: …` и `vision: team` (или `own`)
+    /// необязательны, `;` — комментарий.
     pub fn parse(text: &str, default_name: &str) -> Result<Self, String> {
         let mut name = default_name.to_string();
+        let mut vision = None;
         let mut rows: Vec<Vec<char>> = vec![];
         let mut relief: Option<Vec<Vec<char>>> = None;
         for line in text.lines() {
@@ -119,6 +124,14 @@ impl MapData {
             }
             if line == "high:" && relief.is_none() {
                 relief = Some(vec![]);
+                continue;
+            }
+            if let Some(v) = line.strip_prefix("vision:").filter(|_| rows.is_empty()) {
+                vision = Some(match v.trim() {
+                    "team" => Vision::Team,
+                    "own" => Vision::Own,
+                    v => return Err(format!("vision: бывает team или own, а не «{v}»")),
+                });
                 continue;
             }
             match line.strip_prefix("name:") {
@@ -212,7 +225,7 @@ impl MapData {
                 high.clear();
             }
         }
-        let map = Self { name, w: w as u16, h, tiles, bases, points, high, spawns };
+        let map = Self { name, w: w as u16, h, tiles, bases, points, high, spawns, vision };
         map.validate()?;
         Ok(map)
     }
@@ -519,7 +532,7 @@ mod tests {
     #[test]
     fn parses_name_tiles_and_bases() {
         let text = format!(
-            "; комментарий\nname: Тест\n{}",
+            "; комментарий\nname: Тест\nvision: own\n{}",
             field(|x, y| match (x, y) {
                 (1, 1) => 'R',
                 (18, 12) => 'B',

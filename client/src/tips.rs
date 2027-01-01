@@ -239,6 +239,7 @@ mod tests {
             cam_dir: Dir::Up,
             cam_up: false,
             view: 70,
+            shared: false,
         };
         Snapshot {
             tick: 0,
