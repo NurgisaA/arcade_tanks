@@ -517,12 +517,13 @@ function openCreate() {
   const manual = check('Начинаю бой сам: кнопкой или командой /start', usual.manual);
   const pauses = check('Можно ставить паузу: кнопкой или командой /pause', usual.pauses);
   const watching = check('Пускать наблюдателей', usual.watch);
+  const slow = check('Танк поворачивается не мгновенно, как настоящий', usual.slow_turn);
   const note = span('', 'dim');
   const rules = () => ({
     seats: seats.value, warmup: warmup.value, minutes: minutes.value, respawn: respawn.value, loot: loot.value,
     goal: goal.value && mode.value !== 'Royale' ? Math.min(1000, Math.max(1, Math.round(Number(goal.value)))) : null,
     manual: manual.input.checked, pauses: pauses.input.checked, watch: watching.input.checked,
-    vision: vision.value || null,
+    vision: vision.value || null, slow_turn: slow.input.checked,
   });
   const redraw = () => {
     const royale = mode.value === 'Royale';
@@ -564,7 +565,7 @@ function openCreate() {
   } }, el('h2', { textContent: 'Новый бой' }),
   label('Режим', mode), label('Карта', map), label('Своя карта из файла', upload), label('Название', name),
   section('Боты', true, label('Состав', kind), fill, crewBox),
-  section('Условия победы', true, goalBox, minutes.box, respawn.box, label('Бафы на карте', loot), visionBox),
+  section('Условия победы', true, goalBox, minutes.box, respawn.box, label('Бафы на карте', loot), visionBox, slow.box),
   section('Лобби', true, seats.box, manual.box, warmup.box, pauses.box, watching.box),
   note, foot(closing('Отмена', ''), el('button', { className: 'main', textContent: 'Создать и играть' })));
   dialog('create', form);
@@ -997,7 +998,7 @@ function tick() {
   if (match.watch) watchCamera(frame, dt);
   for (const [id, c] of match.calls) if (now - c.at > 6) match.calls.delete(id);
   for (const [id, r] of match.reactions) if (now - r.at > 3) match.reactions.delete(id);
-  const state = { me: app.id, now, roster: match.roster, calls: match.calls, reactions: match.reactions, hp, unit: about.unit, charge: CHARGE(), heat: heat(frame.snap.you), watch: match.watch, free: match.watch && match.watchCam?.follow === null };
+  const state = { me: app.id, now, dt, slow: frame.snap.you.slow_turn, roster: match.roster, calls: match.calls, reactions: match.reactions, hp, unit: about.unit, charge: CHARGE(), heat: heat(frame.snap.you), watch: match.watch, free: match.watch && match.watchCam?.follow === null };
   if (now - (match.measured ?? 0) > 0.5) {
     match.measured = now;
     field.covers = covers();

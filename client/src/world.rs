@@ -419,6 +419,7 @@ pub fn icon(what: Icon, ts: i32, tick: u32) -> Vec<Line<'static>> {
                 up: false,
                 team: Team::Solo,
                 class,
+                pivot: None,
                 ghost: false,
                 hp: 0,
                 shield: false,

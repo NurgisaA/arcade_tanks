@@ -85,6 +85,7 @@ mod tests {
             up: false,
             team: Team::Solo,
             class: Class::Medium,
+            pivot: None,
             ghost: false,
             hp: 4,
             shield: false,

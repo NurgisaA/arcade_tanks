@@ -485,9 +485,18 @@ export class Field {
   tank(t, [px, py], X, Y, state) {
     const { g, map, size } = this;
     const color = playerColor(t.id, t.team, state.me);
-    const old = this.trails.get(t.id) || { x: px, y: py, way: 0 };
+    const old = this.trails.get(t.id) || { x: px, y: py, way: 0, angle: TURN[t.dir] };
     const way = old.way + Math.min(4, Math.abs(px - old.x) + Math.abs(py - old.y));
-    this.trails.set(t.id, { x: px, y: py, way });
+    const near = (a, b) => ((b - a) % 4 + 6) % 4 - 2; // кратчайший поворот в четвертях круга
+    let angle = TURN[t.dir];
+    if (state.slow) {
+      if (t.pivot) {
+        const all = near(angle, TURN[t.pivot[0]]);
+        angle += all * (1 - t.pivot[1] / (4 * Math.abs(all)));
+      }
+      angle = old.angle + near(old.angle, angle) * Math.min(1, state.dt * 30);
+    }
+    this.trails.set(t.id, { x: px, y: py, way, angle });
     const spin = t.class === 'Assault' && t.idle < 10 ? Math.floor(state.now * 24) % 2 : 0;
     const img = tankSprite(t.class, color, Math.floor(way * 1.5) % 3, spin);
     const [x, y] = [X(px), Y(py)];
@@ -496,7 +505,7 @@ export class Field {
     if (t.ghost) g.globalAlpha = 0.4;
     g.save();
     g.translate(Math.round(x + size / 2), Math.round(y + size / 2));
-    g.rotate(TURN[t.dir] * Math.PI / 2);
+    g.rotate(angle * Math.PI / 2);
     g.fillStyle = 'rgba(0,0,0,.35)';
     g.fillRect(-size / 2 - u, -size / 2 + u, size + 2 * u, size + u);
     // Отдача: гаубицу и рельсотрон выстрел толкает назад.

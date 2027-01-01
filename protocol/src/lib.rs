@@ -14,7 +14,7 @@ pub mod motion;
 pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 18;
+pub const VERSION: u16 = 19;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -469,6 +469,9 @@ impl Loot {
     }
 }
 
+/// Начатый поворот: куда и сколько тактов осталось.
+pub type Pivot = Option<(Dir, u8)>;
+
 /// Чьими глазами смотрит игрок в командных режимах.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Vision {
@@ -501,6 +504,8 @@ pub struct Rules {
     pub watch: bool,
     /// Обзор; `None` — как задано в карте, а если и там не задано, то общий.
     pub vision: Option<Vision>,
+    /// Танк поворачивается не мгновенно (`motion::steer`).
+    pub slow_turn: bool,
 }
 
 impl Rules {
@@ -516,6 +521,7 @@ impl Rules {
             pauses: true,
             watch: true,
             vision: None,
+            slow_turn: false,
         }
     }
 
@@ -662,6 +668,8 @@ pub struct TankView {
     pub up: bool,
     pub team: Team,
     pub class: Class,
+    /// Поворачивается: куда и сколько тактов ещё.
+    pub pivot: Pivot,
     /// Под невидимостью (приходит только своим и тем, кто его раскрыл).
     pub ghost: bool,
     pub hp: u8,
@@ -807,6 +815,8 @@ pub struct You {
     pub view: i16,
     /// Обзор общий с командой: туман рисуют по глазам всех своих.
     pub shared: bool,
+    /// В этом бою поворот занимает время.
+    pub slow_turn: bool,
 }
 
 /// Состояние своей пушки.

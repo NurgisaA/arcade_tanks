@@ -1,7 +1,7 @@
 //! Движение танка. Одни и те же правила у сервера (он решает) и у клиента
 //! (он предсказывает свой танк, чтобы не ждать ответа по сети).
 
-use crate::{Class, Dir, MapData, Tile, TANK, TILE};
+use crate::{Class, Dir, MapData, Pivot, Tile, TANK, TILE};
 
 /// Сотых долей пикселя в пикселе: в них измеряется скорость.
 pub const SUBPIXEL: i32 = 100;
@@ -110,6 +110,33 @@ pub fn speed(class: Class, boosted: bool, carrying: bool, under: Tile) -> i32 {
         Tile::Mud => v * 3 / 5,
         _ => v,
     }
+}
+
+/// Тактов на поворот на четверть круга; разворот вдвое дольше.
+pub const QUARTER: u8 = 4;
+
+/// Куда танк едет в этот такт, если игрок хочет в сторону `want`. `slow` —
+/// поворот занимает время: пока он идёт, танк стоит и смотрит по-старому.
+/// Начатый поворот доводится до конца, даже если кнопку отпустили.
+pub fn steer(dir: &mut Dir, pivot: &mut Pivot, want: Option<Dir>, slow: bool) -> Option<Dir> {
+    if !slow {
+        (*dir, *pivot) = (want.unwrap_or(*dir), None);
+        return want;
+    }
+    match want {
+        Some(d) if d == *dir => *pivot = None,
+        Some(d) if pivot.is_none_or(|p| p.0 != d) => {
+            let back = d.delta().0 + dir.delta().0 == 0 && d.delta().1 + dir.delta().1 == 0;
+            *pivot = Some((d, if back { 2 * QUARTER } else { QUARTER }));
+        }
+        _ => {}
+    }
+    let Some((d, left)) = *pivot else { return want };
+    *pivot = (left > 1).then(|| (d, left - 1));
+    if pivot.is_none() {
+        *dir = d;
+    }
+    None
 }
 
 /// Накладываются ли два танка.

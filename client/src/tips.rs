@@ -240,6 +240,7 @@ mod tests {
             cam_up: false,
             view: 70,
             shared: false,
+            slow_turn: false,
         };
         Snapshot {
             tick: 0,

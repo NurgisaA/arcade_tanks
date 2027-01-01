@@ -39,6 +39,7 @@ struct Body {
     acc: i32,
     dir: Dir,
     up: bool,
+    pivot: Pivot,
 }
 
 pub struct Smooth {
@@ -113,6 +114,10 @@ impl Smooth {
         self.offset = if d.0.abs().max(d.1.abs()) <= SNAP_DISTANCE { d } else { (0.0, 0.0) };
     }
 
+    fn slow_turn(&self) -> bool {
+        self.snaps.back().is_some_and(|s| s.you.slow_turn)
+    }
+
     fn speed(&self, at: (i32, i32), map: &MapData) -> i32 {
         let Some(s) = self.snaps.back() else { return 0 };
         if s.you.site.is_some() || s.paused > 0 {
@@ -130,9 +135,11 @@ impl Smooth {
     }
 
     fn step(&self, mut b: Body, dir: Option<Dir>, map: &MapData) -> Body {
-        let building = self.snaps.back().is_some_and(|s| s.you.site.is_some());
-        if let Some(d) = dir.filter(|_| !building) {
-            b.dir = d;
+        // Во время стройки и на паузе танк не слушается.
+        if self.snaps.back().is_some_and(|s| s.you.site.is_some() || s.paused > 0) {
+            return b;
+        }
+        if let Some(d) = motion::steer(&mut b.dir, &mut b.pivot, dir, self.slow_turn()) {
             b.acc += self.speed((b.x, b.y), map);
             while b.acc >= motion::SUBPIXEL {
                 b.acc -= motion::SUBPIXEL;
@@ -163,7 +170,9 @@ impl Smooth {
     fn own(&self, now: f64, map: &MapData) -> Option<Pos> {
         let b = self.body?;
         let (mut p, mut up) = ((b.x, b.y), b.up);
-        let Some(d) = self.held else { return Some((p.0 as f32, p.1 as f32)) };
+        // Пока танк поворачивается, он стоит.
+        let ahead = |d: &Dir| !self.slow_turn() || *d == b.dir;
+        let Some(d) = self.held.filter(ahead) else { return Some((p.0 as f32, p.1 as f32)) };
         let phase = ((now - self.clock) / TICK).clamp(0.0, 1.0) as f32;
         let mut acc = b.acc as f32 + self.speed(p, map) as f32 * phase;
         let unit = motion::SUBPIXEL as f32;
@@ -205,6 +214,7 @@ impl Smooth {
             up: t.up,
             acc: snap.you.acc,
             dir: t.dir,
+            pivot: t.pivot,
         });
 
         self.lags.push_back(now - time_of(&snap));
@@ -293,9 +303,10 @@ impl Smooth {
         if let (Some(p), Some(body)) = (self.own(now, map), self.body) {
             cam = (p.0 + self.offset.0, p.1 + self.offset.1);
             if let Some(mine) = newest.tanks.iter().find(|x| x.id == self.me) {
-                let dir = self.held.filter(|_| newest.you.site.is_none()).unwrap_or(body.dir);
+                let free = newest.you.site.is_none() && !newest.you.slow_turn;
+                let dir = self.held.filter(|_| free).unwrap_or(body.dir);
                 let (x, y) = (cam.0.round() as i16, cam.1.round() as i16);
-                snap.tanks.push(TankView { x, y, dir, up: body.up, ..mine.clone() });
+                snap.tanks.push(TankView { x, y, dir, up: body.up, pivot: body.pivot, ..mine.clone() });
                 tanks.insert(self.me, cam);
             }
         } else {
@@ -341,6 +352,7 @@ mod tests {
         held: Option<Dir>,
         turn: Option<Dir>,
         ack: (u32, u32),
+        slow: bool,
     }
 
     impl Host {
@@ -349,8 +361,8 @@ mod tests {
             self.ack.1 += 1;
             self.foe += (self.tick % 2) as i32;
             let turn = self.turn.take();
-            if let Some(d) = self.held.or(turn) {
-                self.body.dir = d;
+            let want = self.held.or(turn);
+            if let Some(d) = motion::steer(&mut self.body.dir, &mut self.body.pivot, want, self.slow) {
                 self.body.acc +=
                     motion::speed(Class::Medium, false, false, map.under((self.body.x, self.body.y)));
                 while self.body.acc >= 100 {
@@ -368,6 +380,7 @@ mod tests {
                 up: false,
                 team: Team::Solo,
                 class: Class::Medium,
+                pivot: self.body.pivot,
                 ghost: false,
                 hp: 4,
                 shield: false,
@@ -394,6 +407,7 @@ mod tests {
                 cam_up: false,
                 view: 70,
                 shared: false,
+                slow_turn: self.slow,
             };
             let snap = Snapshot {
                 tick: self.tick,
@@ -424,9 +438,20 @@ mod tests {
         jitter: f64,
         end: f64,
     ) -> (Vec<(f64, f32, f32)>, f32) {
+        play_with(false, script, wall, delay, jitter, end)
+    }
+
+    fn play_with(
+        slow: bool,
+        script: &[(f64, Option<Dir>)],
+        wall: Option<usize>,
+        delay: f64,
+        jitter: f64,
+        end: f64,
+    ) -> (Vec<(f64, f32, f32)>, f32) {
         let map = map(wall);
-        let body = Body { x: 50, y: 50, acc: 0, up: false, dir: Dir::Up };
-        let mut host = Host { body, foe: 50, tick: 0, held: None, turn: None, ack: (0, 0) };
+        let body = Body { x: 50, y: 50, acc: 0, up: false, dir: Dir::Up, pivot: None };
+        let mut host = Host { slow, body, foe: 50, tick: 0, held: None, turn: None, ack: (0, 0) };
         let mut s = Smooth::new(ME, 0.0);
         let mut noise = 7u32;
         let mut late = |now: f64| {
@@ -502,6 +527,22 @@ mod tests {
         let (frames, server) = play(GO, Some(14), 0.1, 0.03, 6.0);
         assert_eq!(server, 65.0);
         assert!(frames.iter().all(|f| f.1 <= 65.01));
+    }
+
+    #[test]
+    fn slow_turns_agree_with_server() {
+        // Туда-сюда быстрее, чем танк успевает развернуться, потом прямо.
+        let weave: Vec<_> = (0..20)
+            .map(|i| (2.0 + i as f64 * 0.17, Some(if i % 2 == 0 { Dir::Left } else { Dir::Right })))
+            .chain([(5.5, None)])
+            .collect();
+        for (delay, jitter) in NETS {
+            let (frames, server) = play_with(true, &weave, None, delay, jitter, 7.0);
+            assert!((frames.last().unwrap().1 - server).abs() < 0.01, "{delay}");
+            for w in frames.windows(2) {
+                assert!((w[1].1 - w[0].1).abs() < 1.2, "рывок при задержке {delay}");
+            }
+        }
     }
 
     #[test]

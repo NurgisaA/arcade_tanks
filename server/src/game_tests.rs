@@ -400,6 +400,81 @@ fn vision_depends_on_class() {
 }
 
 #[test]
+fn a_turn_takes_time_when_asked() {
+    let run = |slow_turn: bool, want: Dir, ticks: u32| {
+        let mut g = duel(Mode::Ffa).with_rules(Rules { slow_turn, ..Rules::usual(Mode::Ffa) });
+        g.map = Map::empty(40, 30);
+        g.pickups.clear();
+        place(&mut g, 1, 50, 50, Dir::Right);
+        place(&mut g, 2, 150, 120, Dir::Right);
+        g.input(1, Some(want), false);
+        steps(&mut g, ticks);
+        let t = tank(&g, 1);
+        (t.dir, (t.x, t.y) != (50, 50))
+    };
+    let quarter = motion::QUARTER as u32;
+    assert_eq!(run(false, Dir::Left, 2), (Dir::Left, true), "обычно — сразу");
+    assert_eq!(run(true, Dir::Right, 2), (Dir::Right, true), "прямо едет без задержки");
+    assert_eq!(run(true, Dir::Up, quarter - 1), (Dir::Right, false));
+    assert_eq!(run(true, Dir::Up, quarter + 2), (Dir::Up, true));
+    assert_eq!(run(true, Dir::Left, 2 * quarter - 1), (Dir::Right, false), "разворот вдвое дольше");
+    assert_eq!(run(true, Dir::Left, 2 * quarter + 2), (Dir::Left, true));
+}
+
+/// Что меняет долгий поворот для ботов и нейробота.
+/// cargo test --release turning_measure -- --ignored --nocapture
+#[test]
+#[ignore = "замер, а не проверка"]
+fn turning_measure() {
+    for mode in [Mode::Teams, Mode::Ctf, Mode::Control] {
+        for slow_turn in [false, true] {
+            // Красные — сложные боты, синие — нейроботы.
+            let one = |seed: u64| {
+                let squad = |team, skill| Class::ALL.map(|c| BotSpec { team, skill, class: Some(c) });
+                let crew = [squad(Team::Red, Skill::Hard), squad(Team::Blue, Skill::Neuro)].concat();
+                let rules = Rules { slow_turn, ..Rules::usual(mode) };
+                let mut g = Game::new(mode, 0, MapSource::Random(Size::Medium), 500 + seed)
+                    .with_rules(rules)
+                    .with_crew(&crew);
+                g.start();
+                let mut out = [[0.0; 4]; 2];
+                loop {
+                    g.step();
+                    if let Phase::Finished(w) = &g.phase {
+                        for (k, team) in [Team::Red, Team::Blue].into_iter().enumerate() {
+                            out[k][0] = (*w == Winner::Team(team)) as u8 as f64;
+                            for t in g.tanks.iter().filter(|t| t.team == team && t.class != Class::Mechanic) {
+                                out[k][1] += t.kills as f64;
+                                out[k][2] += t.tally.hits as f64;
+                                out[k][3] += t.tally.shots as f64;
+                            }
+                        }
+                        return out;
+                    }
+                }
+            };
+            let one = &one;
+            let all: Vec<_> = std::thread::scope(|s| {
+                let jobs: Vec<_> = (0..6)
+                    .map(|k| s.spawn(move || (k..96).step_by(6).map(one).collect::<Vec<_>>()))
+                    .collect();
+                jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+            });
+            for (k, who) in ["боты", "нейроботы"].into_iter().enumerate() {
+                let sum = |n: usize| all.iter().map(|a| a[k][n]).sum::<f64>();
+                println!(
+                    "{mode:?}, поворот {}: {who} побед {:.0}%, подбили за бой {:.1}, попаданий {:.0}%",
+                    if slow_turn { "долгий" } else { "мгновенный" },
+                    100.0 * sum(0) / all.len() as f64,
+                    sum(1) / all.len() as f64,
+                    100.0 * sum(2) / sum(3)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_team_shares_its_sight() {
     let mut g = Game::new(Mode::Ctf, 0, MapSource::Random(Size::Medium), 1);
     for (id, team) in [(1, Team::Red), (2, Team::Red), (3, Team::Blue)] {

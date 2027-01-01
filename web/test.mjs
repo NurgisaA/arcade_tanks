@@ -61,7 +61,7 @@ try {
   assert.ok(me.token, 'имя закреплено');
   const map = { Random: 'Small' };
   send({ CreateRoom: { name: 'web', mode: 'Ffa', bots: { Fill: { count: 0, skill: 'Easy' } }, map,
-    rules: { seats: 16, warmup: 15, minutes: 5, goal: null, respawn: 3, loot: 'Normal', manual: false, pauses: true, watch: true } } });
+    rules: { seats: 16, warmup: 15, minutes: 5, goal: null, respawn: 3, loot: 'Normal', manual: false, pauses: true, watch: true, slow_turn: false } } });
   await wait('Joined');
   await wait('Map');
   await sleep(500);

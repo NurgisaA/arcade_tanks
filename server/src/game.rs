@@ -147,6 +147,7 @@ fn tank_view(t: &Tank) -> TankView {
         up: t.up,
         team: t.team,
         class: t.class,
+        pivot: t.pivot,
         ghost: t.has(PickupKind::Ghost) && t.reveal == 0,
         hp: t.hp,
         shield: t.shield > 0,
@@ -186,6 +187,8 @@ struct Tank {
     /// На верхнем уровне: на высоте или на мосту, а не под ним.
     up: bool,
     acc: i32,
+    /// Начатый поворот, если он в этом бою не мгновенный.
+    pivot: Pivot,
     dir: Dir,
     // Намерения. «Защёлки» нужны, чтобы короткое нажатие между тактами не
     // потерялось; сработают они не чаще раза за такт, сколько ни шли пакетов.
@@ -598,6 +601,7 @@ impl Game {
             x: 0,
             y: 0,
             acc: 0,
+            pivot: None,
             dir: Dir::Up,
             want: None,
             turn: None,
@@ -914,7 +918,7 @@ impl Game {
         };
         (t.ported, t.mend, t.struck) = (false, 0, None);
         t.up = self.map.high(x / TILE, y / TILE);
-        (t.x, t.y, t.acc) = (x, y, 0);
+        (t.x, t.y, t.acc, t.pivot) = (x, y, 0, None);
         t.dir = if team == Team::Blue { Dir::Left } else { Dir::Right };
         t.class = t.next_class;
         (t.alive, t.hp, t.shield) = (true, t.class.stats().hp, 0);
@@ -959,8 +963,8 @@ impl Game {
         let stats = t.class.stats();
 
         let turn = t.turn.take();
-        if let Some(d) = t.want.or(turn) {
-            t.dir = d;
+        let want = t.want.or(turn);
+        if let Some(d) = motion::steer(&mut t.dir, &mut t.pivot, want, self.rules.slow_turn) {
             t.acc += motion::speed(t.class, t.has(PickupKind::Speed), carrying, self.map.under((t.x, t.y)));
             while self.tanks[i].acc >= motion::SUBPIXEL {
                 self.tanks[i].acc -= motion::SUBPIXEL;
@@ -1597,6 +1601,7 @@ impl Game {
                 cam_up: eye.up,
                 view: eye.range as i16,
                 shared: self.shared(),
+                slow_turn: self.rules.slow_turn,
             },
             tanks: self
                 .tanks
