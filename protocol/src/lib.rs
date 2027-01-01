@@ -14,7 +14,7 @@ pub mod motion;
 pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 14;
+pub const VERSION: u16 = 15;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -445,6 +445,8 @@ pub enum ClientMsg {
     ListMaps,
     Preview(MapRef),
     JoinRoom(u32),
+    /// Смотреть бой без танка: весь бой, без тумана, с задержкой.
+    WatchRoom(u32),
     /// Выбор класса; вступает в силу при следующем появлении на поле.
     SetClass(Class),
     /// За какую команду играть; действует при входе в комнату. `Solo` — любая.

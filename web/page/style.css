@@ -126,6 +126,15 @@ tr.own { background: rgba(255, 200, 110, .12); }
 .menu-list { margin-top: .6rem; }
 .menu-list button { flex: 1 1 40%; }
 
+/* Наблюдатель: своего танка нет, управление — камера. */
+.watching #me, .watching #bar, .watching #t-icons, .watching #stick-zone, .watching #fire, .watching #build,
+.watching #calls-keys, .watching #t-react, .watching #t-chat { display: none !important; }
+#watch { position: absolute; z-index: 3; left: 0; right: 0; bottom: calc(.8rem + var(--b)); margin: 0 auto; width: max-content; max-width: calc(100% - 1.2rem); display: flex; gap: .4rem; align-items: center; justify-content: center; flex-wrap: wrap; padding: .35rem .6rem; }
+#watch span { color: var(--dim); font-size: .85rem; }
+#watch button { background: rgba(21, 23, 31, .85); font-size: .88rem; padding: .3rem .7rem; }
+.room-wrap { display: grid; gap: .3rem; }
+.room-wrap .watch { min-height: 2.2rem; }
+
 /* Телефон боком: высоты мало, кнопки — в ряд под верхним краем. */
 @media (max-height: 500px) {
   .touch #bar { width: auto; flex-wrap: nowrap; left: 50%; right: auto; transform: translateX(-50%); top: calc(3.6rem + var(--t)); bottom: auto; }

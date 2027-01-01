@@ -5,7 +5,7 @@ use crate::hub::{pack, Hub, Peer, RoomHandle};
 use crate::record::Recorder;
 use crate::store::{key, Stat};
 use protocol::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -16,12 +16,18 @@ pub const MAX_HUMANS: usize = 16;
 const EMPTY_GRACE: u32 = 10 * TICK_RATE;
 /// Сколько тактов после обрыва связи место ждёт игрока.
 const HOLD: u32 = 60 * TICK_RATE;
+/// Наблюдатели видят бой с задержкой: живой игрок с вторым окном не узнает позиции в реальном времени.
+const WATCH_DELAY: usize = 10 * TICK_RATE as usize;
 
 pub enum Cmd {
     Join {
         peer: Peer,
         class: Class,
         team: Team,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Watch {
+        peer: Peer,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Leave(u32),
@@ -69,6 +75,10 @@ struct Room {
     /// Мест для людей.
     seats: usize,
     peers: BTreeMap<u32, Peer>,
+    /// Из `peers` — наблюдатели: у них нет танка и места.
+    watchers: BTreeSet<u32>,
+    /// Снимки для наблюдателей, самые свежие в конце.
+    watch_buf: VecDeque<Snapshot>,
     /// Места пропавших: имя и сколько тактов ещё ждать.
     held: BTreeMap<u32, (String, u32)>,
     /// Последнее намерение каждого игрока и число тактов с ним.
@@ -129,6 +139,8 @@ pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
         rated,
         seats,
         peers: BTreeMap::new(),
+        watchers: BTreeSet::new(),
+        watch_buf: VecDeque::new(),
         held: BTreeMap::new(),
         acks: BTreeMap::new(),
         info: info.clone(),
@@ -179,9 +191,14 @@ impl Room {
         }
     }
 
+    /// Живые игроки, без наблюдателей.
+    fn players(&self) -> usize {
+        self.peers.len() - self.watchers.len()
+    }
+
     fn update_info(&self) {
         let mut i = self.info.lock().unwrap();
-        i.humans = self.peers.len() as u8;
+        i.humans = self.players() as u8;
         i.bots = self.game.bots() as u8;
         i.playing = self.game.is_playing();
     }
@@ -194,7 +211,7 @@ impl Room {
                 let same = |name: &str| key(name) == key(&peer.name);
                 let seat = (self.held.iter().find(|(_, h)| same(&h.0)).map(|(id, _)| *id))
                     .or_else(|| self.peers.values().find(|p| same(&p.name)).map(|p| p.id));
-                let full = seat.is_none() && self.peers.len() + self.held.len() >= self.seats;
+                let full = seat.is_none() && self.players() + self.held.len() >= self.seats;
                 if reply.send(if full { Err("Комната заполнена".into()) } else { Ok(()) }).is_err() || full
                 {
                     return;
@@ -218,7 +235,26 @@ impl Room {
                 self.peers.insert(peer.id, peer);
                 self.update_info();
             }
+            Cmd::Watch { peer, reply } => {
+                if reply.send(Ok(())).is_err() {
+                    return;
+                }
+                peer.send(&ServerMsg::Joined {
+                    room: self.id,
+                    name: self.name.clone(),
+                    mode: self.game.mode,
+                });
+                peer.send(&ServerMsg::Map(self.game.map.data()));
+                peer.send(&ServerMsg::Roster(self.game.roster()));
+                self.watchers.insert(peer.id);
+                self.peers.insert(peer.id, peer);
+                self.update_info();
+            }
             Cmd::Leave(id) => {
+                if self.watchers.remove(&id) {
+                    self.peers.remove(&id);
+                    return self.update_info();
+                }
                 if let Some(p) = self.peers.remove(&id) {
                     self.acks.remove(&id);
                     self.game.leave(id);
@@ -227,6 +263,10 @@ impl Room {
                 }
             }
             Cmd::Lost(id) => {
+                if self.watchers.remove(&id) {
+                    self.peers.remove(&id);
+                    return self.update_info();
+                }
                 if let Some(p) = self.peers.remove(&id) {
                     self.acks.remove(&id);
                     self.game.hold(id);
@@ -235,12 +275,17 @@ impl Room {
                     self.update_info();
                 }
             }
-            Cmd::SetClass { id, class } => self.game.set_class(id, class),
+            Cmd::SetClass { id, class } if !self.watchers.contains(&id) => self.game.set_class(id, class),
+            Cmd::SetClass { .. } => {}
             Cmd::Input { id, seq, dir, fire } => {
+                if self.watchers.contains(&id) {
+                    return;
+                }
                 self.game.input(id, dir, fire);
                 self.acks.insert(id, (seq, 0));
             }
-            Cmd::Build(id) => self.game.build(id),
+            Cmd::Build(id) if !self.watchers.contains(&id) => self.game.build(id),
+            Cmd::Build(_) => {}
             Cmd::Chat { id, team_only, text } => {
                 let Some(p) = self.peers.get(&id) else { return };
                 let team = self.game.team(id);
@@ -266,9 +311,10 @@ impl Room {
                 let data = left[..left.len().min(DEMO_PART)].to_vec();
                 p.send(&ServerMsg::DemoPart { id: demo, from, data });
             }
-            Cmd::Call { id, call } => self.game.call(id, call),
+            Cmd::Call { id, call } if !self.watchers.contains(&id) => self.game.call(id, call),
+            Cmd::Call { .. } => {}
             Cmd::React { id, reaction } => {
-                if let Some(p) = self.peers.get(&id) {
+                if let Some(p) = self.peers.get(&id).filter(|_| !self.watchers.contains(&id)) {
                     self.broadcast(&ServerMsg::React { id, name: p.name.clone(), reaction });
                 }
             }
@@ -323,7 +369,8 @@ impl Room {
             self.tell(ServerMsg::Roster(self.game.roster()));
             self.update_info();
         }
-        for p in self.peers.values() {
+        self.send_watch();
+        for p in self.peers.values().filter(|p| !self.watchers.contains(&p.id)) {
             if let Some(s) = self.game.snapshot(p.id) {
                 p.send_snapshot(self.acks.get(&p.id).copied().unwrap_or_default(), s);
             }
@@ -333,6 +380,25 @@ impl Room {
         }
         if ended {
             self.finish_round();
+        }
+    }
+
+    /// Наблюдателям — снимок, которому уже `WATCH_DELAY` тактов.
+    fn send_watch(&mut self) {
+        if self.watchers.is_empty() {
+            self.watch_buf.clear();
+            return;
+        }
+        if let Some(s) = self.game.watch_snapshot() {
+            self.watch_buf.push_back(s);
+        }
+        while self.watch_buf.len() > WATCH_DELAY {
+            let Some(old) = self.watch_buf.pop_front() else { break };
+            for id in &self.watchers {
+                if let Some(p) = self.peers.get(id) {
+                    p.send_snapshot((0, 0), old.clone());
+                }
+            }
         }
     }
 
@@ -378,7 +444,11 @@ impl Room {
             Event::Call { by, call, pos } => {
                 let bytes = pack(&ServerMsg::Call { id: by, call, x: pos.0 as i16, y: pos.1 as i16 });
                 let team = self.game.team(by);
-                for p in self.peers.values().filter(|p| self.game.team(p.id) == team) {
+                for p in self
+                    .peers
+                    .values()
+                    .filter(|p| self.game.team(p.id) == team && !self.watchers.contains(&p.id))
+                {
                     p.send_raw(bytes.clone());
                 }
             }

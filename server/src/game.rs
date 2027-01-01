@@ -130,6 +130,30 @@ struct Tally {
     built: u16,
 }
 
+fn tank_view(t: &Tank) -> TankView {
+    TankView {
+        id: t.id,
+        x: t.x as i16,
+        y: t.y as i16,
+        dir: t.dir,
+        up: t.up,
+        team: t.team,
+        class: t.class,
+        ghost: t.has(PickupKind::Ghost) && t.reveal == 0,
+        hp: t.hp,
+        shield: t.shield,
+        protected: t.protection > 0,
+    }
+}
+
+fn bullet_view(b: &Bullet) -> BulletView {
+    BulletView { x: b.x as i16, y: b.y as i16, dir: b.dir, team: b.team, heavy: b.pierce || b.damage > 1 }
+}
+
+fn pickup_view(p: &Pickup) -> PickupView {
+    PickupView { x: p.x as i16, y: p.y as i16, kind: p.kind }
+}
+
 struct Tank {
     id: u32,
     name: String,
@@ -1240,38 +1264,10 @@ impl Game {
                 .tanks
                 .iter()
                 .filter(|t| t.alive && self.sees_with(me, &eye, t))
-                .map(|t| TankView {
-                    id: t.id,
-                    x: t.x as i16,
-                    y: t.y as i16,
-                    dir: t.dir,
-                    up: t.up,
-                    team: t.team,
-                    class: t.class,
-                    ghost: t.has(PickupKind::Ghost) && t.reveal == 0,
-                    hp: t.hp,
-                    shield: t.shield,
-                    protected: t.protection > 0,
-                })
+                .map(tank_view)
                 .collect(),
-            bullets: self
-                .bullets
-                .iter()
-                .filter(|b| lit(b.x, b.y))
-                .map(|b| BulletView {
-                    x: b.x as i16,
-                    y: b.y as i16,
-                    dir: b.dir,
-                    team: b.team,
-                    heavy: b.pierce || b.damage > 1,
-                })
-                .collect(),
-            pickups: self
-                .pickups
-                .iter()
-                .filter(|p| near(p.x, p.y))
-                .map(|p| PickupView { x: p.x as i16, y: p.y as i16, kind: p.kind })
-                .collect(),
+            bullets: self.bullets.iter().filter(|b| lit(b.x, b.y)).map(bullet_view).collect(),
+            pickups: self.pickups.iter().filter(|p| near(p.x, p.y)).map(pickup_view).collect(),
             flags: self
                 .flags
                 .iter()
@@ -1287,6 +1283,20 @@ impl Game {
             zone: self.zone(),
             fx: self.fx.iter().filter(|f| lit(f.x as i32, f.y as i32)).copied().collect(),
         })
+    }
+
+    /// Снимок для наблюдателя: всё поле без тумана. Отдаётся с задержкой (см.
+    /// `room.rs`), иначе игрок с вторым окном видел бы противников в реальном времени.
+    pub fn watch_snapshot(&self) -> Option<Snapshot> {
+        let anchor = self.tanks.iter().find(|t| t.alive).or(self.tanks.first())?.id;
+        let mut s = self.snapshot(anchor)?;
+        s.you.alive = false;
+        s.you.site = None;
+        s.tanks = self.tanks.iter().filter(|t| t.alive).map(tank_view).collect();
+        s.bullets = self.bullets.iter().map(bullet_view).collect();
+        s.pickups = self.pickups.iter().map(pickup_view).collect();
+        s.fx = self.fx.to_vec();
+        Some(s)
     }
 
     /// Строка ленты об этом событии; о метках, отказах и конце раунда —

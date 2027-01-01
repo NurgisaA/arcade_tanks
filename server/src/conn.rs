@@ -268,14 +268,27 @@ impl Session {
     }
 
     async fn join(&mut self, id: u32) {
+        self.enter(id, false).await;
+    }
+
+    async fn watch(&mut self, id: u32) {
+        self.enter(id, true).await;
+    }
+
+    async fn enter(&mut self, id: u32, watch: bool) {
         self.leave_room().await;
         self.hub.move_to(&self.peer, None);
         let Some(tx) = self.hub.room_tx(id) else {
             return self.notice("Комната уже закрыта");
         };
         let (reply, answer) = oneshot::channel();
-        let _ =
-            tx.send(Cmd::Join { peer: self.peer.clone(), class: self.class, team: self.team, reply }).await;
+        let peer = self.peer.clone();
+        let cmd = if watch {
+            Cmd::Watch { peer, reply }
+        } else {
+            Cmd::Join { peer, class: self.class, team: self.team, reply }
+        };
+        let _ = tx.send(cmd).await;
         match answer.await {
             Ok(Ok(())) => {
                 self.hub.move_to(&self.peer, Some(id));
@@ -329,6 +342,7 @@ impl Session {
                 }
             }
             ClientMsg::JoinRoom(room) => self.join(room).await,
+            ClientMsg::WatchRoom(room) => self.watch(room).await,
             ClientMsg::SetClass(class) => {
                 self.class = class;
                 self.to_room(Cmd::SetClass { id, class }).await;

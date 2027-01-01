@@ -33,7 +33,7 @@ const MINI = {
 };
 const TURN = { Up: 0, Right: 1, Down: 2, Left: 3 };
 const STEP = { Up: [0, -1], Right: [1, 0], Down: [0, 1], Left: [-1, 0] };
-const TILE = 5;
+export const TILE = 5;
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
@@ -188,9 +188,13 @@ export class Field {
     const beat = Math.floor(state.now * 7.5);
 
     // Камера чуть заглядывает вперёд.
-    const ahead = Math.min(snap.you.view * 0.35, Math.min(el.width, el.height) / k * 0.22);
+    // Заглядываем вперёд только когда направление держится: при частых разворотах
+    // вид не ездит туда-сюда. У наблюдателя камера ничего не догоняет.
+    if (frame.dir !== this.lookDir) { this.lookDir = frame.dir; this.lookSince = state.now; }
+    const steady = state.watch ? 0 : Math.min(1, (state.now - this.lookSince) / 0.35);
+    const ahead = Math.min(snap.you.view * 0.35, Math.min(el.width, el.height) / k * 0.22) * steady;
     const [lx, ly] = STEP[frame.dir];
-    const turn = 1 - Math.exp(-dt / 0.35);
+    const turn = 1 - Math.exp(-dt / 0.2);
     this.look[0] += (lx * ahead - this.look[0]) * turn;
     this.look[1] += (ly * ahead - this.look[1]) * turn;
     const center = [frame.cam[0] + TILE / 2, frame.cam[1] + TILE / 2];
@@ -216,7 +220,7 @@ export class Field {
         x0 * size + ox, y0 * size + oy, (x1 - x0) * size, (y1 - y0) * size);
     }
 
-    this.fogOver(X, Y);
+    if (!state.watch) this.fogOver(X, Y);
     snap.points.forEach((p, i) => this.point(p, i, X, Y, k));
     if (snap.you.site) {
       const [[tx, ty], done] = snap.you.site;

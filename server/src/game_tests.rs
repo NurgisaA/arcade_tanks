@@ -127,6 +127,19 @@ fn hidden_and_distant_enemies_are_not_sent() {
 }
 
 #[test]
+fn watcher_sees_the_whole_field_and_the_player_does_not() {
+    let mut g = duel(Mode::Ffa);
+    place(&mut g, 1, 10, 10, Dir::Right);
+    place(&mut g, 2, 40, 10, Dir::Up);
+    g.map.set(8, 2, Tile::Bush);
+    let player = g.snapshot(1).unwrap();
+    assert!(!player.tanks.iter().any(|t| t.id == 2), "в кустах — не видно игроку");
+    let watch = g.watch_snapshot().unwrap();
+    assert!(watch.tanks.iter().any(|t| t.id == 2), "наблюдателю видно всё");
+    assert!(!watch.you.alive && watch.you.site.is_none());
+}
+
+#[test]
 fn flag_capture() {
     let mut g = duel(Mode::Ctf);
     let me = 1;

@@ -1,6 +1,6 @@
 // Страница игры: связь, экраны и управление. Сервер решает всё сам —
 // отсюда уходят только намерения игрока.
-import { Field, playerColor, tankPicture, pickupPicture, mapPicture } from './draw.js';
+import { Field, playerColor, tankPicture, pickupPicture, mapPicture, TILE } from './draw.js';
 
 const $ = (id) => document.getElementById(id);
 const seconds = () => performance.now() / 1000;
@@ -173,7 +173,7 @@ const handlers = {
     send({ SetTeam: app.team });
     net.back = Boolean(net.lostAt && net.room);
     net.lostAt = 0;
-    if (net.back) return send({ JoinRoom: net.room });
+    if (net.back) return send(net.watch ? { WatchRoom: net.room } : { JoinRoom: net.room });
     net.room = null;
     show('lobby');
     for (const m of ['ListRooms', 'Leaderboard', 'ListMaps']) send(m);
@@ -201,16 +201,18 @@ const handlers = {
     net.room = room;
     match = {
       name, mode, map: null, roster: new Map(), rows: [], calls: new Map(), reactions: new Map(),
-      feed: [], homes: {}, frame: null, last: seconds(), hud: '',
+      feed: [], homes: {}, frame: null, last: seconds(), hud: '', watch: net.watch, watchCam: null,
     };
     field.reset(null);
     $('feed').replaceChildren();
     $('log').replaceChildren();
     $('b-call').hidden = !teamsIn(mode);
     $('calls-keys').hidden = !teamsIn(mode);
+    document.body.classList.toggle('watching', match.watch);
+    $('watch').hidden = !match.watch;
     show('battle');
     stopControls();
-    core.x.input(9, false, seconds());
+    if (!match.watch) core.x.input(9, false, seconds());
   },
   LeftRoom() { toLobby(); },
   Map(map) { if (match) { match.map = map; field.reset(map); } },
@@ -247,6 +249,8 @@ const handlers = {
 function toLobby() {
   net.room = null;
   net.back = false;
+  net.watch = false;
+  document.body.classList.remove('watching');
   $('dialog').close();
   show('lobby');
   send('ListRooms');
@@ -318,7 +322,8 @@ function drawRooms() {
       span(`${r.name}, карта «${r.map}»`),
       span(`Игроков ${r.humans} из ${r.max}${bots}${r.rated ? '' : ', без рейтинга'}`));
     b.dataset.room = r.id;
-    return b;
+    return el('div', { className: 'room-wrap' }, b,
+      el('button', { className: 'watch', textContent: 'Смотреть бой', onclick: () => watch(r.id) }));
   }));
   if (focused) box.querySelector(`[data-room="${Number(focused)}"]`)?.focus();
   // Старые версии карт больше не понадобятся.
@@ -370,7 +375,14 @@ function fullscreen() {
 
 function join(id) {
   fullscreen();
+  net.watch = false;
   send({ JoinRoom: id });
+}
+
+function watch(id) {
+  fullscreen();
+  net.watch = true;
+  send({ WatchRoom: id });
 }
 
 // ---------------------------------------------------------------- окна
@@ -463,7 +475,10 @@ function openRoster() {
 
 function openHelp() {
   const touch = document.body.classList.contains('touch');
-  const keys = touch
+  const keys = match?.watch
+    ? [['Тяните по полю', 'двигать камеру'], ['Касание по танку', 'следить за ним'], ['WASD, стрелки', 'двигать камеру'],
+      ['Колесо, Z', 'масштаб'], ['M', 'мини-карта'], ['Tab', 'таблица игроков'], ['Esc', 'выйти из просмотра']]
+    : touch
     ? [['Левая половина', 'ведите палец туда, куда ехать'], ['Огонь', 'держите, чтобы стрелять'], ['Блок', 'кирпич перед танком'],
       ['Метка', 'зовёт свою команду, приедут и боты'], ['Класс', 'новый танк со следующего появления'], ['Счёт', 'таблица игроков'], ['Два пальца', 'масштаб']]
     : [['WASD, стрелки', 'ехать'], ['Пробел', 'огонь'], ['F', 'кирпичный блок перед танком'], ['G, затем 1–3', 'метка своей команде'],
@@ -481,7 +496,7 @@ function openHelp() {
 
 // Всё, что на телефоне не поместилось у пальцев: класс, счёт, помощь, выход.
 function openGameMenu() {
-  const classes = about.classes.map((c) => {
+  const classes = match.watch ? [] : about.classes.map((c) => {
     const b = el('button', {
       textContent: c.title,
       onclick: () => { setClass(c.id); $('dialog').close(); toast(`${c.title}: со следующего появления`); },
@@ -490,7 +505,7 @@ function openGameMenu() {
     return b;
   });
   dialog('menu', el('h2', { textContent: 'Меню' }),
-    el('h2', { textContent: 'Класс танка' }), el('div', { className: 'chips' }, ...classes),
+    ...(match.watch ? [] : [el('h2', { textContent: 'Класс танка' }), el('div', { className: 'chips' }, ...classes)]),
     el('div', { className: 'chips menu-list' },
       el('button', { textContent: 'Счёт', onclick: openRoster }),
       el('button', { textContent: 'Помощь', onclick: openHelp }),
@@ -500,7 +515,7 @@ function openGameMenu() {
 }
 
 function askExit() {
-  dialog('exit', el('h2', { textContent: 'Выйти из боя?' }),
+  dialog('exit', el('h2', { textContent: match?.watch ? 'Выйти из просмотра?' : 'Выйти из боя?' }),
     foot(closing('Остаться', ''), el('button', { className: 'main', textContent: 'Выйти', onclick: () => { $('dialog').close(); send('LeaveRoom'); } })));
 }
 
@@ -558,7 +573,7 @@ const KEYS = { KeyW: 0, ArrowUp: 0, KeyS: 1, ArrowDown: 1, KeyA: 2, ArrowLeft: 2
 const pad = { keys: [], stick: null, space: false, button: false, fireUntil: 0 };
 
 function steer() {
-  if (!match) return;
+  if (!match || match.watch) return;
   const dir = pad.stick ?? (pad.keys.length ? KEYS[pad.keys.at(-1)] : 9);
   core.x.input(dir, pad.space || pad.button || seconds() < pad.fireUntil, seconds());
 }
@@ -588,6 +603,8 @@ addEventListener('keydown', (e) => {
     if (!e.repeat) { pad.keys = pad.keys.filter((k) => k !== e.code).concat(e.code); steer(); }
     return;
   }
+  // Наблюдатель камерой управляет клавишами движения; остальное ему не нужно.
+  if (match?.watch && ['Space', 'KeyF', 'KeyQ', 'KeyG', 'KeyR'].includes(e.code)) return;
   const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (digit && menuKind) return choose(digit[1] - 1);
   const act = {
@@ -698,6 +715,46 @@ function setupTouch() {
   }
   f.addEventListener('wheel', (e) => { e.preventDefault(); setZoom(app.zoom * (e.deltaY < 0 ? 1.1 : 0.9)); }, { passive: false });
 
+  // Наблюдатель: перетаскивание двигает камеру, короткое касание выбирает танк.
+  const cssPerUnit = () => {
+    const r = f.getBoundingClientRect();
+    return (field.size / TILE) * r.width / f.width;
+  };
+  let drag = null;
+  f.addEventListener('pointerdown', (e) => {
+    if (match?.watch && fingers.size === 1) drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+  });
+  f.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id || !match?.watchCam) return;
+    const [dx, dy] = [e.clientX - drag.x, e.clientY - drag.y];
+    if (!drag.moved && Math.hypot(dx, dy) < 8) return;
+    drag.moved = true;
+    const w = match.watchCam;
+    w.follow = null;
+    w.x -= dx / cssPerUnit();
+    w.y -= dy / cssPerUnit();
+    clampCam(w);
+    [drag.x, drag.y] = [e.clientX, e.clientY];
+  });
+  f.addEventListener('pointerup', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const moved = drag.moved;
+    drag = null;
+    if (moved || !match?.watchCam || !match.lastFrame) return;
+    // Касание: ближайший танк становится целью камеры.
+    const r = f.getBoundingClientRect();
+    const w = match.watchCam;
+    const ux = w.x + (e.clientX - r.left - r.width / 2) / cssPerUnit();
+    const uy = w.y + (e.clientY - r.top - r.height / 2) / cssPerUnit();
+    let best = null;
+    for (const [id, [x, y]] of Object.entries(match.lastFrame.tanks)) {
+      const d = Math.hypot(x + TILE / 2 - ux, y + TILE / 2 - uy);
+      if (d < 6 && (best === null || d < best.d)) best = { id: Number(id), d };
+    }
+    if (best) w.follow = best.id;
+  });
+  f.addEventListener('pointercancel', () => { drag = null; });
+
   const touch = (on) => document.body.classList.toggle('touch', on);
   touch(matchMedia('(pointer: coarse)').matches);
   addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') touch(true); }, true);
@@ -739,6 +796,7 @@ function hud(s) {
   const win = s.phase.Finished;
   if (win) text = win === 'Draw' ? 'Ничья' : win.Team ? (win.Team === 'Red' ? 'Победили красные' : 'Победили синие') : `Победитель: ${win.Player}`;
   else if (s.phase === 'Countdown') text = `Бой начнётся через ${s.time_left}`;
+  else if (match.watch) text = '';
   else if (!you.alive) text = you.respawn_s != null ? `Танк подбит\nНовый через ${you.respawn_s} с` : 'Вы выбыли. Следующий бой скоро';
   else if (s.flags.some((f) => f.carrier === app.id)) text = 'Флаг у вас! Везите его на свою базу';
   $('middle').textContent = text;
@@ -752,12 +810,45 @@ function tick() {
   match.last = now;
   const frame = core.frame();
   if (!frame) return;
+  if (match.watch) watchCamera(frame, dt);
   for (const [id, c] of match.calls) if (now - c.at > 6) match.calls.delete(id);
   for (const [id, r] of match.reactions) if (now - r.at > 3) match.reactions.delete(id);
-  const state = { me: app.id, now, roster: match.roster, calls: match.calls, reactions: match.reactions, hp };
+  const state = { me: app.id, now, roster: match.roster, calls: match.calls, reactions: match.reactions, hp, watch: match.watch };
   field.draw(frame, state, dt);
   if (!$('minimap').hidden) field.minimap($('minimap'), frame, state);
   hud(frame.snap);
+}
+
+// ---------------------------------------------------------------- наблюдатель
+
+const PAN = [[0, -1], [0, 1], [-1, 0], [1, 0]]; // порядок как в KEYS
+const firstTank = () => match.lastFrame?.snap.tanks[0]?.id ?? null;
+const clampCam = (w) => {
+  if (!match.map) return;
+  w.x = Math.min(Math.max(w.x, 0), match.map.w * TILE);
+  w.y = Math.min(Math.max(w.y, 0), match.map.h * TILE);
+};
+
+// Камера наблюдателя: клавиши или перетаскивание уводят её со танка, касание по танку — следить.
+function watchCamera(frame, dt) {
+  match.lastFrame = frame;
+  if (!match.map) return;
+  const w = match.watchCam ??= { x: match.map.w * TILE / 2, y: match.map.h * TILE / 2, follow: firstTank() };
+  const dir = pad.stick ?? (pad.keys.length ? KEYS[pad.keys.at(-1)] : null);
+  if (dir !== null) {
+    w.follow = null;
+    const [dx, dy] = PAN[dir];
+    w.x += dx * 40 * dt;
+    w.y += dy * 40 * dt;
+  }
+  if (w.follow !== null) {
+    const p = frame.tanks[w.follow];
+    if (p) [w.x, w.y] = [p[0] + TILE / 2, p[1] + TILE / 2];
+    else w.follow = null;
+  }
+  clampCam(w);
+  frame.cam = [w.x - TILE / 2, w.y - TILE / 2];
+  $('watch-follow').textContent = w.follow === null ? 'Следить за танком' : 'Свободная камера';
 }
 
 // ---------------------------------------------------------------- начало
@@ -800,6 +891,8 @@ async function main() {
   $('t-menu').onclick = openGameMenu;
   $('calls-keys').replaceChildren(...about.calls.map((c) =>
     el('button', { textContent: c.title, onclick: () => send({ Call: c.id }) })));
+  $('watch-follow').onclick = () => { const w = match.watchCam; if (w) w.follow = w.follow === null ? firstTank() : null; };
+  $('watch-exit').onclick = askExit;
   $('dialog').onclick = (e) => { if (e.target === $('dialog')) $('dialog').close(); };
   drawChoices();
   setupTouch();
