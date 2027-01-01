@@ -8,14 +8,14 @@ MODES = ["ffa", "teams", "ctf", "control", "royale"]
 SKILLS = {"any": -1, "easy": 0, "normal": 1, "hard": 2}
 SIZES = {"small": 0, "medium": 1, "large": 2}
 GAINS = ["kill", "death", "dealt", "taken", "pickup", "build", "score", "lost", "capture", "flag", "back",
-         "point", "win", "loss", "approach", "shot"]
+         "point", "win", "loss", "approach", "shot", "answer"]
 CHANNELS, SIDE = 19, 21
 
 
 def config(mode="ffa", tanks=2, learners=1, split=False, skill="any", teacher=False, secs=90, authored=30,
-           size="small"):
+           size="small", calls=True):
     return [MODES.index(mode), tanks, learners, int(split), SKILLS[skill], int(teacher), secs, authored,
-            SIZES[size]]
+            SIZES[size], int(calls)]
 
 
 class Out(ctypes.Structure):

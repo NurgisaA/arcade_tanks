@@ -1672,7 +1672,9 @@ fn an_ordered_crew_stays_as_it_is() {
 #[ignore = "замер, а не проверка"]
 fn commander_rate() {
     let maps = protocol::load_dir(std::path::Path::new("../maps")).0;
-    for mode in [Mode::Teams, Mode::Control] {
+    for (mode, skill) in
+        [Mode::Teams, Mode::Control].into_iter().flat_map(|m| [(m, Skill::Hard), (m, Skill::Neuro)])
+    {
         for authored in [false, true] {
             let play = |seed: u64| {
                 let side = [Team::Red, Team::Blue][(seed % 2) as usize];
@@ -1681,7 +1683,7 @@ fn commander_rate() {
                 } else {
                     MapSource::Random(Size::Medium)
                 };
-                let mut g = Game::new(mode, 10, source, 70_000 + seed / 2).with_skill(Skill::Hard);
+                let mut g = Game::new(mode, 10, source, 70_000 + seed / 2).with_skill(skill);
                 g.tanks.iter_mut().for_each(|t| t.bot.as_mut().unwrap().alone = t.team != side);
                 for _ in 0..5 * 60 * SEC {
                     g.step();
@@ -1701,7 +1703,7 @@ fn commander_rate() {
             });
             let n = |f: &dyn Fn(&(i64, i64)) -> bool| all.iter().filter(|s| f(s)).count();
             println!(
-                "{mode:?} свои карты {authored}: победы {} ничьи {} поражения {}; счёт {}:{}",
+                "{mode:?} {skill:?} свои карты {authored}: победы {} ничьи {} поражения {}; счёт {}:{}",
                 n(&|s| s.0 > s.1),
                 n(&|s| s.0 == s.1),
                 n(&|s| s.0 < s.1),
@@ -1851,4 +1853,52 @@ fn neuro_against_bots() {
             all.iter().map(|r| r.2).sum::<i32>()
         );
     }
+}
+
+/// Нейробот слышит метку: почти всегда приезжает, а без неё — редко.
+#[test]
+fn neural_bots_answer_a_call() {
+    let arrived = |call: bool| {
+        let mut came = 0;
+        for seed in 0..12 {
+            let mut g = Game::new(Mode::Teams, 8, MapSource::Random(Size::Medium), 800 + seed)
+                .with_skill(Skill::Neuro);
+            g.reset_round();
+            g.phase = Phase::Playing;
+            g.timer = 3 * 60 * SEC;
+            for t in g.tanks.iter_mut().filter(|t| t.team == Team::Blue) {
+                (t.alive, t.respawn) = (false, u32::MAX);
+            }
+            let red: Vec<u32> = g.tanks.iter().filter(|t| t.team == Team::Red).map(|t| t.id).collect();
+            let i = g.index_of(red[0]).unwrap();
+            g.tanks[i].bot = None;
+            // Зовёт тот, кто уехал на другую сторону карты.
+            let (w, h) = (g.map.w, g.map.h);
+            let spot = (w * 3 / 5..w).flat_map(|x| (h / 2..h).map(move |y| (x, y)));
+            let (x, y) = spot
+                .into_iter()
+                .find(|p| g.map.tile(p.0, p.1) == Tile::Floor && g.map.reachable(p.0, p.1))
+                .unwrap();
+            place(&mut g, red[0], x * TILE, y * TILE, Dir::Left);
+            for k in 0..20 * SEC {
+                if call && k % (8 * SEC) == 0 {
+                    g.call(red[0], TeamCall::Help);
+                }
+                g.step();
+                let c = tank(&g, red[0]).center();
+                let near = |id: &u32| {
+                    let p = tank(&g, *id).center();
+                    (p.0 - c.0).abs() + (p.1 - c.1).abs() <= 5 * TILE
+                };
+                if red[1..].iter().any(near) {
+                    came += 1;
+                    break;
+                }
+            }
+        }
+        came
+    };
+    let (with, without) = (arrived(true), arrived(false));
+    println!("приехал: с меткой {with}, без неё {without} из 12");
+    assert!(with >= 4 && with > without + 2, "{with} и {without}");
 }

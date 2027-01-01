@@ -19,12 +19,12 @@ G = {n: k for k, n in enumerate(GAINS)}
 BASE = dict(kill=1.0, death=-1.0, dealt=0.15, taken=-0.12, pickup=0.05, shot=-0.01)
 REWARDS = {
     "duel": BASE,
-    "team": dict(BASE, score=0.3, lost=-0.3, win=1.0, loss=-1.0),
+    "team": dict(BASE, approach=0.02, answer=0.5, score=0.3, lost=-0.3, win=1.0, loss=-1.0),
     # За убийства — мало: иначе сеть охотится и забывает о флаге.
     "ctf": dict(BASE, kill=0.2, death=-0.4, dealt=0.05, taken=-0.05, capture=6.0, score=3.0, lost=-3.0, flag=1.5,
-                back=2.0, approach=0.05, win=1.0, loss=-1.0),
-    "control": dict(BASE, kill=0.5, death=-0.6, point=1.0, score=0.12, lost=-0.12, approach=0.005, win=1.0,
-                    loss=-1.0),
+                back=2.0, approach=0.05, answer=0.5, win=1.0, loss=-1.0),
+    "control": dict(BASE, kill=0.5, death=-0.6, point=1.0, score=0.12, lost=-0.12, approach=0.01, answer=0.5,
+                    win=1.0, loss=-1.0),
     "royale": dict(BASE, kill=0.6, death=-1.5, win=3.0, pickup=0.1),
 }
 
@@ -130,7 +130,7 @@ def exam(net, setups, minutes=1, seed=10**9, greedy=False, foe=None, threads=6):
     t = total[mine].sum(0)
     out = dict(win=float((r > 0).mean()), draw=float((r == 0).mean()), loss=float((r < 0).mean()),
                kd=float(t[G["kill"]] / max(1, t[G["death"]])))
-    out.update({k: float(t[G[k]] / len(mine)) for k in ("kill", "dealt", "pickup", "build", "capture", "point", "shot")})
+    out.update({k: float(t[G[k]] / len(mine)) for k in ("kill", "dealt", "pickup", "build", "capture", "point", "shot", "answer")})
     out["share"] = out["win"] / max(1e-9, out["win"] + out["loss"])
     return {k: round(v, 3) for k, v in out.items()}
 
@@ -148,12 +148,12 @@ def versus(net, foe, stages, n=200, seed=10**9):
     """Сеть против другой сети: команды поровну, обычных ботов нет."""
     def setup(s):
         c = dict(EXAMS[s])
-        return config(**dict(c, tanks=c.get("tanks", 2), learners=c.get("tanks", 2), split=True))
+        return config(**dict(c, tanks=c.get("tanks", 2), learners=c.get("tanks", 2), split=True, calls=False))
     return {s: exam(net, [setup(s)] * n, seed=seed, foe=foe) for s in stages if s != "royale"}
 
 
-def report(net, stages, n=200, skill="hard", seed=10**9):
-    return {s: exam(net, [config(skill=skill, **EXAMS[s])] * n, seed=seed) for s in stages}
+def report(net, stages, n=200, skill="hard", seed=10**9, calls=False):
+    return {s: exam(net, [config(skill=skill, calls=calls, **EXAMS[s])] * n, seed=seed) for s in stages}
 
 
 # ---------------------------------------------------------------- подражание
@@ -325,7 +325,7 @@ def play(a):
 def demos(net, stage, folder, tries=40, keep=2, skill="hard", tag=""):
     """Записывает матчи и оставляет самые удачные."""
     folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
-    setups = [config(skill=skill, **dict(EXAMS[stage], authored=70))] * tries
+    setups = [config(skill=skill, calls=False, **dict(EXAMS[stage], authored=70))] * tries
     env = Env(setups, random.randrange(10**8), 6)
     for k in range(tries):
         env.record(k)
@@ -381,6 +381,8 @@ def main():
         net = load(a.init)
         for s in a.stage.split(","):
             print(s, json.dumps(report(net, [s], a.games, a.skill, seed=2 * 10**9)[s]), flush=True)
+            if s in ("team", "ctf", "control"):
+                print(s, "с метками", json.dumps(report(net, [s], a.games, a.skill, seed=3 * 10**9, calls=True)[s]), flush=True)
             for foe in a.rivals:
                 for r in versus(net, load(foe), [s], a.games).values():
                     print(s, "против", foe, json.dumps(r), flush=True)

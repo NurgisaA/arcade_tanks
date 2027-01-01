@@ -23,13 +23,15 @@ pub struct Setup {
     /// Доля матчей на готовых картах, в процентах.
     pub authored: u32,
     pub size: Size,
+    /// Ставить ли случайные метки.
+    pub calls: bool,
 }
 
 /// Что случилось с танком за шаг; веса наград назначает обучение.
-pub const GAINS: usize = 16;
+pub const GAINS: usize = 17;
 pub const GAIN_NAMES: [&str; GAINS] = [
     "kill", "death", "dealt", "taken", "pickup", "build", "score", "lost", "capture", "flag", "back",
-    "point", "win", "loss", "approach", "shot",
+    "point", "win", "loss", "approach", "shot", "answer",
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -40,6 +42,8 @@ struct Before {
     captures: u16,
     score: [u16; 2],
     goal: Option<((i32, i32), i32)>,
+    /// Едет по метке.
+    called: bool,
 }
 
 pub struct Arena {
@@ -165,6 +169,7 @@ impl Arena {
             captures: t.captures,
             score: self.game.score,
             goal: goal.map(|g| (g, distance(t.center(), g))),
+            called: t.bot.as_ref().is_some_and(|b| b.mind.as_ref().is_some_and(|m| m.call.is_some())),
         }
     }
 
@@ -178,11 +183,25 @@ impl Arena {
                 continue;
             }
             let Some(mut brain) = self.game.tanks[i].bot.take() else { continue };
+            let order = if brain.watched { Default::default() } else { self.game.order(i, &mut brain) };
             let mut mind = brain.mind.take().unwrap_or_default();
+            mind.listen(order);
             let goal = brain.watched.then_some(brain.goal()).flatten();
             self.game.observe(i, &mut mind, goal, s.grid, s.facts);
             brain.mind = Some(mind);
             self.game.tanks[i].bot = Some(brain);
+        }
+    }
+
+    /// Метки ставят люди, а в обучении — случайный танк: сеть должна привыкнуть
+    /// их слушать. В среднем раз в 12 секунд на матч.
+    fn random_call(&mut self) {
+        if !self.setup.calls || !self.game.mode.has_teams() || !self.rng.gen_ratio(1, 12 * SEC / EVERY) {
+            return;
+        }
+        let call = *TeamCall::ALL.choose(&mut self.rng).unwrap();
+        if let Some(id) = self.game.tanks.choose(&mut self.rng).map(|t| t.id) {
+            self.game.call(id, call);
         }
     }
 
@@ -198,6 +217,7 @@ impl Arena {
                 t.kit.asked = act.build;
             }
         }
+        self.random_call();
         let (mut winners, mut over) = (vec![], false);
         let mut taken = vec![];
         for k in 0..EVERY {
@@ -226,6 +246,7 @@ impl Arena {
         }
         for ((id, b), s) in self.ids.iter().zip(&before).zip(slots.iter_mut()) {
             s.gains.fill(0.0);
+            let answered = self.game.arrived(*id) && b.called;
             let Some(i) = self.game.index_of(*id) else { continue };
             let t = &self.game.tanks[i];
             let own = t.team.index().unwrap_or(0);
@@ -257,6 +278,7 @@ impl Arena {
                 (over && !won && !winners.is_empty()) as u8 as f32,
                 closer,
                 d(t.tally.shots, b.tally.shots),
+                answered as u8 as f32,
             ];
             s.gains.copy_from_slice(&gains);
             *s.done = if over { 2 } else { died as u8 };

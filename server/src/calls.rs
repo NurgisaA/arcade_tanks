@@ -23,6 +23,9 @@ pub(super) struct Call {
     call: TeamCall,
     pos: Point,
     until: u32,
+    /// Кто уже приехал: за одну метку награждают один раз.
+    #[cfg(feature = "gym")]
+    met: Vec<u32>,
 }
 
 impl Game {
@@ -31,7 +34,15 @@ impl Game {
         let team = me.team;
         let pos = if call == TeamCall::Attack { self.aim(me) } else { me.center() };
         self.calls.retain(|c| c.by != id);
-        self.calls.push(Call { by: id, team, call, pos, until: self.tick + ACTIVE });
+        self.calls.push(Call {
+            by: id,
+            team,
+            call,
+            pos,
+            until: self.tick + ACTIVE,
+            #[cfg(feature = "gym")]
+            met: vec![],
+        });
         self.events.push(Event::Call { by: id, call, pos });
     }
 
@@ -72,7 +83,7 @@ impl Game {
     /// Клетка, куда боту ехать по метке; `None` — у него своё дело.
     pub(super) fn answer_call(&self, i: usize, brain: &BotBrain) -> Option<Point> {
         let me = &self.tanks[i];
-        for c in self.calls.iter().rev().filter(|c| c.team == me.team) {
+        for c in self.calls.iter().rev().filter(|c| c.team == me.team && c.by != me.id) {
             let mine = self.worth(me, brain.role, c);
             let mates = || self.tanks.iter().filter(|t| t.team == c.team && t.id != me.id);
             let bots = 1 + mates().filter(|t| t.bot.is_some()).count();
@@ -85,6 +96,26 @@ impl Game {
             }
         }
         None
+    }
+
+    /// Вид метки, которая зовёт бота в эту клетку.
+    pub(super) fn called_to(&self, team: Team, (x, y): Point) -> Option<TeamCall> {
+        let here =
+            |c: &&Call| c.team == team && (c.pos.0.div_euclid(TILE), c.pos.1.div_euclid(TILE)) == (x, y);
+        self.calls.iter().rev().find(here).map(|c| c.call)
+    }
+
+    /// Доехал ли танк до чужой метки впервые.
+    #[cfg(feature = "gym")]
+    pub(super) fn arrived(&mut self, id: u32) -> bool {
+        let Some((team, at)) = self.get(id).filter(|t| t.alive).map(|t| (t.team, t.center())) else {
+            return false;
+        };
+        let near = |c: &&mut Call| {
+            let far = (at.0 - c.pos.0).abs() + (at.1 - c.pos.1).abs();
+            c.team == team && c.by != id && far <= ARRIVED * TILE && !c.met.contains(&id)
+        };
+        self.calls.iter_mut().find(near).map(|c| c.met.push(id)).is_some()
     }
 
     /// Стоит ли ехать: важность метки минус дорога и минус то, что придётся

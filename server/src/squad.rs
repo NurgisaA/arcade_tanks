@@ -4,7 +4,8 @@
 //! в командном бою бьют одну цель. Знает командир только то, что видит
 //! хотя бы один его бот.
 
-use super::bots::BotBrain;
+use super::bots::{BotBrain, Role};
+use super::neural::Order;
 use super::*;
 
 /// Раз в столько тактов командир пересматривает план.
@@ -142,6 +143,39 @@ impl Game {
         known.min_by_key(|s| (plan.focus != Some(s.id), far(s.at, here))).map(|s| s.at)
     }
 
+    /// Приказ нейроботу: своё срочное дело, потом метка товарища, потом план
+    /// командира. `None` — обычная цель режима.
+    pub(super) fn order(&self, i: usize, brain: &mut BotBrain) -> Order {
+        let me = &self.tanks[i];
+        let none = Order::default();
+        // Метка уже на примете — прежняя роль важна при сравнении с другими.
+        let role = std::mem::replace(&mut brain.role, Role::Hunt);
+        if me.team == Team::Solo || !self.is_playing() {
+            return none;
+        }
+        if self.flags.iter().any(|f| f.carrier == Some(me.id)) {
+            brain.role = Role::Carry;
+            return none;
+        }
+        if role == Role::Answer {
+            brain.role = role;
+        }
+        if let Some(goal) = self.answer_call(i, brain) {
+            brain.role = Role::Answer;
+            return (Some(goal), self.called_to(me.team, goal));
+        }
+        brain.role = Role::Hunt;
+        if brain.alone {
+            return none;
+        }
+        let goal = match self.mode {
+            Mode::Teams => self.reported_foe(me, i32::MAX),
+            Mode::Control => self.ordered_post(me).map(|k| self.points[k].middle(false)),
+            _ => None,
+        };
+        (goal, None)
+    }
+
     // ------------------------------------------------------------ уступить дорогу
 
     /// Клетки, где стоят свои: их объезжают.
@@ -179,7 +213,7 @@ impl Game {
 }
 
 impl Tank {
-    /// Бот по правилам, который слушает командира. Лёгкие боты играют сами.
+    /// Слушает командира. Лёгкие боты играют сами.
     fn obeys(&self) -> bool {
         self.bot.as_ref().is_some_and(BotBrain::obeys)
     }

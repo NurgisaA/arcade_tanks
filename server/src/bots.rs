@@ -185,7 +185,7 @@ impl BotBrain {
 
     /// Слушает командира. Лёгкие боты играют каждый за себя.
     pub(super) fn obeys(&self) -> bool {
-        !self.alone && !self.neural() && self.skill != Skill::Easy
+        !self.alone && (self.neural() || self.skill != Skill::Easy)
     }
 
     /// Решает нейросеть, а не правила.

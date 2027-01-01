@@ -55,11 +55,18 @@ struct Route {
 }
 
 /// Память нейробота между решениями.
+/// Куда ехать и по какой метке.
+pub(super) type Order = (Option<Cell>, Option<TeamCall>);
+
 #[derive(Default)]
 pub struct Mind {
     seen: Vec<Seen>,
     wander: Option<Cell>,
     wander_until: u32,
+    /// Метка товарища или приказ командира: важнее обычной цели режима.
+    pub(super) order: Option<Cell>,
+    /// Если это метка — какая.
+    pub(super) call: Option<TeamCall>,
     routes: [Route; 5],
     hit: Option<(Dir, u32)>,
     pub act: Act,
@@ -73,6 +80,10 @@ pub struct Mind {
 impl Mind {
     pub(super) fn thinking() -> Self {
         Self { auto: true, grid: vec![0; GRID], facts: vec![0.0; FACTS], ..Self::default() }
+    }
+
+    pub(super) fn listen(&mut self, (order, call): Order) {
+        (self.order, self.call) = (order, call);
     }
 }
 
@@ -110,9 +121,12 @@ fn far(a: (i32, i32), b: (i32, i32)) -> i32 {
 impl Game {
     /// Решение нейробота на этот такт: новое — раз в `EVERY` тактов.
     pub(super) fn neuro_think(&mut self, i: usize, brain: &mut BotBrain) -> (Option<Dir>, bool) {
+        let due = self.tick.wrapping_add(self.tanks[i].id).is_multiple_of(EVERY);
+        let order = if due { self.order(i, brain) } else { Default::default() };
         let Some(mind) = &mut brain.mind else { return (None, false) };
         // Соседи думают в разные такты: нагрузка ровнее.
-        if mind.auto && self.tick.wrapping_add(self.tanks[i].id).is_multiple_of(EVERY) {
+        if mind.auto && due {
+            mind.listen(order);
             let (mut grid, mut facts) = (std::mem::take(&mut mind.grid), std::mem::take(&mut mind.facts));
             self.observe(i, mind, None, &mut grid, &mut facts);
             mind.act = Net::get().decide(&grid, &facts, &mut self.rng);
@@ -280,6 +294,8 @@ impl Game {
             w.put(me.gun.left as f32 / stats.burst as f32);
             w.flag(me.gun.jam);
             w.put(me.gun.left as f32 / 6.0);
+            w.flag(mind.order.is_some());
+            w.one(3, mind.call.map(|c| c as usize));
         });
         let shot = |t: &Tank| self.line_of_fire(me, t);
         w.section(4 * 27, |w| {
@@ -357,7 +373,10 @@ impl Game {
         });
 
         // Маршруты: враг, добыча, прогулка, главная и вторая задачи режима.
-        let (first, second) = self.objectives(i);
+        let (mut first, mut second) = self.objectives(i);
+        if mind.order.is_some() {
+            (first, second) = (mind.order, first);
+        }
         let foe = foes.first().map(|t| t.center()).or(lost.first().map(|s| s.at)).map(cell);
         let hurt = me.hp * 2 <= stats.hp;
         let find = self.nearest_loot(i, 90, hurt).or_else(|| self.nearest_loot(i, 90, false));
@@ -420,7 +439,8 @@ impl Game {
     /// Середина клетки главной задачи.
     #[cfg(feature = "gym")]
     pub(super) fn main_goal(&self, i: usize) -> Option<(i32, i32)> {
-        self.objectives(i).0.map(|(x, y)| (x * TILE + TILE / 2, y * TILE + TILE / 2))
+        let order = self.tanks[i].bot.as_ref().and_then(|b| b.mind.as_ref()?.order);
+        order.or(self.objectives(i).0).map(|(x, y)| (x * TILE + TILE / 2, y * TILE + TILE / 2))
     }
 
     /// Главная и вторая задачи режима. Всё это игроки видят на панели.
