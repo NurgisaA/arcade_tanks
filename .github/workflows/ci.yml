@@ -29,3 +29,5 @@ jobs:
       - run: cargo test --release --locked
       - name: Редактор понимает карты так же, как игра
         run: cargo build --release --locked -p tanks-server && node editor/test.mjs
+      - name: Из браузера можно войти и ехать
+        run: cargo test --release --locked -p tanks-web && node web/test.mjs

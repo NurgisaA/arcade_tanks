@@ -3,7 +3,6 @@ mod controls;
 mod crew;
 mod demo;
 mod dots;
-mod fog;
 mod gfx;
 mod help;
 mod net;
@@ -11,10 +10,8 @@ mod points;
 mod preview;
 mod profile;
 mod report;
-mod smooth;
 mod solo;
 mod term;
-mod tiles;
 mod tips;
 mod trail;
 mod ui;
@@ -32,6 +29,7 @@ use ratatui::crossterm::{execute, queue};
 use ratatui::prelude::{CrosstermBackend, Terminal};
 use std::io::{self, stdout, Stdout};
 use std::time::{Duration, Instant};
+use view::{fog, smooth, tiles};
 
 const HELP: &str = "\
 Танчики — сетевая аркада в терминале

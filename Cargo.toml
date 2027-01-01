@@ -1,8 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["protocol", "server", "client", "update", "train/gym"]
-# Среда обучения собирается отдельно: cargo build --release -p tanks-gym
-default-members = ["protocol", "server", "client", "update"]
+members = ["protocol", "view", "server", "client", "update", "web", "train/gym"]
+# Отдельно собираются среда обучения (cargo build --release -p tanks-gym)
+# и ядро страницы для браузера (web/build.sh).
+default-members = ["protocol", "view", "server", "client", "update"]
 
 [workspace.package]
 version = "0.2.0"
@@ -11,6 +12,7 @@ edition = "2021"
 [workspace.dependencies]
 protocol = { path = "protocol" }
 update = { path = "update" }
+view = { path = "view" }
 serde = { version = "1", features = ["derive"] }
 
 [profile.release]
@@ -18,3 +20,11 @@ lto = "thin"
 strip = true
 # Проверки переполнения оставлены включёнными: сервер работает с чужим вводом.
 overflow-checks = true
+
+# Страница грузится и по мобильной сети: размер важнее скорости.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

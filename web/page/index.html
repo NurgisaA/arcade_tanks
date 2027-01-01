@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0f15">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Танчики</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/app.webmanifest">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/game.js"></script>
+</head>
+<body>
+
+<main id="login" class="screen">
+  <form id="enter">
+    <canvas id="logo" width="41" height="6" role="img" aria-label="Танчики"></canvas>
+    <label for="name">Ваше имя в бою</label>
+    <input id="name" autocomplete="nickname" autocapitalize="off" spellcheck="false" enterkeyhint="go" required>
+    <button class="main">Играть</button>
+    <p id="login-note" role="status"></p>
+  </form>
+</main>
+
+<main id="lobby" class="screen" hidden>
+  <header>
+    <h1 id="server"></h1>
+    <span id="hello"></span>
+    <button id="logout">Сменить имя</button>
+  </header>
+  <div class="columns">
+    <section class="wide">
+      <div class="bar"><h2>Бои</h2><button id="new" class="main">Создать бой</button></div>
+      <div id="rooms"></div>
+    </section>
+    <section>
+      <h2>Ваш танк</h2>
+      <div id="classes" role="group" aria-label="Класс танка"></div>
+      <h2>Команда</h2>
+      <div id="teams" class="chips" role="group" aria-label="Команда"></div>
+    </section>
+    <section>
+      <h2>Лучшие игроки</h2>
+      <table id="leaders"></table>
+    </section>
+    <section>
+      <h2 id="online-title">На сервере</h2>
+      <p id="online"></p>
+      <h2>Общий чат</h2>
+      <div id="lobby-log" class="log"></div>
+      <form id="lobby-chat"><input placeholder="Сообщение" aria-label="Сообщение всем" enterkeyhint="send"><button>Отправить</button></form>
+    </section>
+  </div>
+</main>
+
+<main id="battle" hidden>
+  <canvas id="field"></canvas>
+  <div id="me" class="panel">
+    <div id="hp"></div>
+    <div id="gun"></div>
+    <div id="stock"></div>
+    <div id="effects"></div>
+  </div>
+  <button id="top" class="panel" aria-label="Таблица игроков"></button>
+  <div id="corner">
+    <canvas id="minimap"></canvas>
+    <div id="feed"></div>
+  </div>
+  <div id="middle" role="status"></div>
+  <div id="log" class="log"></div>
+  <form id="chat" hidden><span id="chat-to"></span><input aria-label="Сообщение" enterkeyhint="send"><button>Отправить</button></form>
+  <div id="menu" class="panel" hidden></div>
+  <div id="bar">
+    <button id="b-exit">Выйти</button>
+    <button id="b-help">Помощь</button>
+    <button id="b-zoom">Масштаб</button>
+    <button id="b-class">Класс</button>
+    <button id="b-chat">Чат</button>
+    <button id="b-react">Реакция</button>
+    <button id="b-call">Метка</button>
+  </div>
+  <div id="stick-zone" aria-hidden="true"><div id="stick"><i></i></div></div>
+  <button id="fire" aria-label="Огонь">Огонь</button>
+  <button id="build" aria-label="Поставить блок">Блок</button>
+</main>
+
+<dialog id="dialog" tabindex="-1"><div id="dialog-body"></div></dialog>
+<div id="toast" role="alert"></div>
+<noscript>Для игры нужен JavaScript.</noscript>
+</body>
+</html>

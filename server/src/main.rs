@@ -97,6 +97,7 @@ async fn main() {
             _ => addr.ip(),
         };
         println!("Игрокам в вашей сети: tanks {}#{}", SocketAddr::new(ip, addr.port()), server.code());
+        println!("Из браузера и с телефона: http://{}", SocketAddr::new(ip, addr.port()));
         if updates {
             std::thread::spawn(|| {
                 if let Ok(v) = update::check().recv() {

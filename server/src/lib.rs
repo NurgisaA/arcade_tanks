@@ -9,6 +9,7 @@ mod record;
 mod room;
 mod secret;
 mod store;
+mod web;
 
 use protocol::{is_probe, Mode, ServerAd, Skill, DEFAULT_PORT, SEARCH_PORTS};
 use std::io;

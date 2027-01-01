@@ -1,0 +1,481 @@
+// Рисование поля боя. Клетки, свет и движение считает ядро (core.wasm),
+// здесь только перенос на экран: танки, снаряды, эффекты, подписи.
+
+export const COLORS = {
+  Red: '#f05050', Blue: '#5096ff', mine: '#5adc6e',
+  foes: ['#f05a50', '#ffa03c', '#be6efa', '#46bef0', '#fa6eb4', '#dcd250', '#5a82fa', '#3cc8b4'],
+  calls: { Attack: '#ff823c', Help: '#ff5aa0', Defend: '#5ae6ff' },
+  pickups: {
+    Repair: '#5af078', Shield: '#5ae6ff', Rapid: '#ff8c3c', Speed: '#ffe650', Power: '#ff4646',
+    Pierce: '#d7def0', Ghost: '#b478ff', Radar: '#ff78c8', Supplies: '#e1874b',
+  },
+};
+
+// Значки ящиков 7×7: строка — семь точек.
+const ICONS = {
+  Repair: ['0011100', '0011100', '1111111', '1111111', '1111111', '0011100', '0011100'],
+  Shield: ['1111111', '1111111', '1111111', '1111111', '0111110', '0011100', '0001000'],
+  Rapid: ['1001001', '1001001', '1001001', '0000000', '1001001', '1001001', '1001001'],
+  Speed: ['1100110', '0110011', '0011001', '0001100', '0011001', '0110011', '1100110'],
+  Power: ['0001000', '1001001', '0111110', '0110110', '0111110', '1001001', '0001000'],
+  Pierce: ['0001000', '0011100', '0011100', '0111110', '0111110', '0111110', '0111110'],
+  Ghost: ['0111110', '1111111', '1001001', '1111111', '1111111', '1111111', '1010101'],
+  Radar: ['0011100', '0100010', '1001001', '1011101', '1001001', '0100010', '0011100'],
+  Supplies: ['1110111', '1110111', '0000000', '0111110', '0000000', '1110111', '1110111'],
+};
+
+const MOVING = new Set(['Water', 'Repair', 'PortalA', 'PortalB', 'PortalC']);
+const SPANS = new Set(['Bridge', 'Tunnel']);
+const MINI = {
+  Floor: '#26272f', Brick: '#a85533', CrackedBrick: '#7a4330', Steel: '#98a0b2', Water: '#2a62b8',
+  Bush: '#2f6b35', Road: '#55514f', Mud: '#4c3825', Ramp: '#8a7f69', Barrel: '#d8402e', Repair: '#3f9c62',
+  PortalA: '#e15af5', PortalB: '#50dceb', PortalC: '#fabe46', Bridge: '#9e7346', Tunnel: '#524d67',
+};
+const TURN = { Up: 0, Right: 1, Down: 2, Left: 3 };
+const STEP = { Up: [0, -1], Right: [1, 0], Down: [0, 1], Left: [-1, 0] };
+const TILE = 5;
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+
+export function playerColor(id, team, me) {
+  if (team !== 'Solo') return COLORS[team];
+  return id === me ? COLORS.mine : COLORS.foes[id % COLORS.foes.length];
+}
+
+function shade(hex, k) {
+  const part = (i) => Math.min(255, Math.round(parseInt(hex.slice(i, i + 2), 16) * k));
+  return `rgb(${part(1)},${part(3)},${part(5)})`;
+}
+
+// Танк носом вверх на сетке 16×20: корпус — нижние 16 строк, ствол выступает.
+const sprites = new Map();
+function tankSprite(cls, color, step) {
+  const key = cls + color + step;
+  if (sprites.has(key)) return sprites.get(key);
+  const c = canvas(16, 20);
+  const g = c.getContext('2d');
+  const box = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
+  const [dark, mid, lit] = [shade(color, 0.42), color, shade(color, 1.35)];
+  const track = cls === 'Assault' ? 3 : 4;
+  for (const x of [0, 16 - track]) {
+    box(x, 4, track, 16, '#353843');
+    for (let y = 4 + step; y < 20; y += 3) box(x, y, track, 1, '#6d7283');
+  }
+  const top = cls === 'Sniper' ? 7 : 5;
+  box(track, top, 16 - 2 * track, 20 - top - 1, dark);
+  box(track, top, 16 - 2 * track, 20 - top - 2, mid);
+  box(track, top, 16 - 2 * track, 1, lit);
+  box(track + 1, 17, 14 - 2 * track, 1, dark);
+  if (cls === 'Assault') {
+    box(4, 8, 8, 7, dark); box(5, 8, 6, 6, lit);
+    box(5, 3, 2, 6, '#d9dde8'); box(9, 3, 2, 6, '#d9dde8');
+  } else if (cls === 'Sniper') {
+    box(5, 10, 6, 7, dark); box(6, 10, 4, 6, lit);
+    box(7, 0, 2, 11, '#d9dde8'); box(6, 0, 4, 2, '#aab0c0');
+  } else {
+    box(4, 8, 8, 8, dark); box(5, 9, 6, 6, lit); box(5, 8, 6, 1, mid);
+    box(7, 2, 2, 8, '#d9dde8');
+  }
+  sprites.set(key, c);
+  return c;
+}
+
+export class Field {
+  constructor(el, core) {
+    this.el = el;
+    this.g = el.getContext('2d', { alpha: false });
+    this.core = core;
+    this.zoom = 1;
+    this.look = [0, 0];
+    this.reset(null);
+  }
+
+  reset(map) {
+    this.map = map;
+    this.side = 0;
+    this.sparks = [];
+    this.shake = 0;
+    this.trails = new Map();
+    this.fog = map && canvas(map.w, map.h);
+    this.mini = map && canvas(map.w, map.h);
+    if (!map) return;
+    this.fogData = this.fog.getContext('2d').createImageData(map.w, map.h);
+    for (let i = 0; i < map.tiles.length; i++) this.miniTile(i);
+  }
+
+  miniTile(i) {
+    const { w, tiles, high } = this.map;
+    const g = this.mini.getContext('2d');
+    g.fillStyle = MINI[tiles[i]];
+    g.fillRect(i % w, Math.floor(i / w), 1, 1);
+    if (high[i] && tiles[i] === 'Floor') {
+      g.fillStyle = '#4a465a';
+      g.fillRect(i % w, Math.floor(i / w), 1, 1);
+    }
+  }
+
+  // Клетка изменилась; у соседей могли поменяться тени и края.
+  setTile(i, tile) {
+    const { w, h } = this.map;
+    this.map.tiles[i] = tile;
+    this.miniTile(i);
+    const [x, y] = [i % w, Math.floor(i / w)];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const [a, b] = [x + dx, y + dy];
+        if (a >= 0 && b >= 0 && a < w && b < h && this.ready) this.ready[b * w + a] = -1;
+      }
+    }
+  }
+
+  resize() {
+    const dpr = Math.min(devicePixelRatio || 1, 2.5);
+    const box = this.el.getBoundingClientRect();
+    const [w, h] = [Math.round(box.width * dpr), Math.round(box.height * dpr)];
+    if (this.el.width !== w || this.el.height !== h) [this.el.width, this.el.height] = [w, h];
+    this.dpr = dpr;
+    // Сторона клетки — целое число ровных точек рисунка.
+    const css = Math.min(58, Math.max(25, Math.min(box.width, box.height) / 14)) * this.zoom;
+    const dot = Math.max(1, Math.round(css * dpr / 16));
+    const side = Math.max(8, Math.round(css * dpr / dot));
+    this.size = side * dot;
+    if (this.map && this.side !== side) {
+      this.side = side;
+      this.ground = canvas(this.map.w * side, this.map.h * side);
+      this.pen = this.ground.getContext('2d');
+      this.ready = new Int32Array(this.map.w * this.map.h).fill(-1);
+    }
+  }
+
+  tile(x, y, beat) {
+    const i = y * this.map.w + x;
+    const want = MOVING.has(this.map.tiles[i]) ? beat : 0;
+    if (this.ready[i] === want) return;
+    this.ready[i] = want;
+    const s = this.side;
+    this.pen.putImageData(new ImageData(this.core.tile(x, y, s, want * 0.4), s, s), x * s, y * s);
+  }
+
+  spark(x, y, color, n, speed, life) {
+    if (this.sparks.length > 400) return;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = speed * (0.3 + Math.random());
+      this.sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: 0, life: life * (0.5 + Math.random()), color });
+    }
+  }
+
+  effects(list, cam) {
+    for (const f of list) {
+      if (f.kind === 'Explosion') {
+        this.spark(f.x, f.y, '#ffd25a', 14, 26, 0.5);
+        this.spark(f.x, f.y, '#ff6a32', 16, 18, 0.7);
+        this.spark(f.x, f.y, '#5a5560', 8, 10, 0.9);
+        const far = Math.hypot(f.x - cam[0], f.y - cam[1]);
+        if (!calm.matches && far < 30) this.shake = Math.max(this.shake, 1 - far / 30);
+      } else if (f.kind === 'Hit') this.spark(f.x, f.y, '#ffe6a0', 6, 16, 0.25);
+      else this.spark(f.x, f.y, '#96ffc8', 12, 14, 0.45);
+    }
+  }
+
+  // state: me, names, roster, calls, reactions, now (секунды)
+  draw(frame, state, dt) {
+    this.resize();
+    const { g, map, size, el } = this;
+    const snap = frame.snap;
+    const k = size / TILE;
+    const beat = Math.floor(state.now * 7.5);
+
+    // Камера чуть заглядывает вперёд.
+    const ahead = Math.min(snap.you.view * 0.35, Math.min(el.width, el.height) / k * 0.22);
+    const [lx, ly] = STEP[frame.dir];
+    const turn = 1 - Math.exp(-dt / 0.35);
+    this.look[0] += (lx * ahead - this.look[0]) * turn;
+    this.look[1] += (ly * ahead - this.look[1]) * turn;
+    const center = [frame.cam[0] + TILE / 2, frame.cam[1] + TILE / 2];
+    this.effects(frame.fx, center);
+    this.shake = Math.max(0, this.shake - dt * 3);
+    const jolt = () => (Math.random() - 0.5) * this.shake * size * 0.18;
+    const ox = Math.round(el.width / 2 - (center[0] + this.look[0]) * k + jolt());
+    const oy = Math.round(el.height / 2 - (center[1] + this.look[1]) * k + jolt());
+    const X = (x) => x * k + ox;
+    const Y = (y) => y * k + oy;
+
+    g.fillStyle = '#08080e';
+    g.fillRect(0, 0, el.width, el.height);
+    g.imageSmoothingEnabled = false;
+    const x0 = Math.max(0, Math.floor(-ox / size));
+    const y0 = Math.max(0, Math.floor(-oy / size));
+    const x1 = Math.min(map.w, Math.ceil((el.width - ox) / size));
+    const y1 = Math.min(map.h, Math.ceil((el.height - oy) / size));
+    if (x1 > x0 && y1 > y0) {
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) this.tile(x, y, beat);
+      const s = this.side;
+      g.drawImage(this.ground, x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0) * s,
+        x0 * size + ox, y0 * size + oy, (x1 - x0) * size, (y1 - y0) * size);
+    }
+
+    this.fogOver(X, Y);
+    snap.points.forEach((p, i) => this.point(p, i, X, Y, k));
+    if (snap.you.site) {
+      const [[tx, ty], done] = snap.you.site;
+      g.strokeStyle = '#ffc86e';
+      g.lineWidth = Math.max(2, size / 14);
+      g.strokeRect(tx * size + ox + 2, ty * size + oy + 2, size - 4, size - 4);
+      g.fillStyle = 'rgba(204,96,56,.75)';
+      g.fillRect(tx * size + ox + 4, (ty + 1) * size + oy - 4 - (size - 8) * done / 100, size - 8, (size - 8) * done / 100);
+    }
+    for (const p of snap.pickups) this.pickup(p, X, Y, state.now);
+    for (const f of snap.flags) if (!f.carrier) this.flag(f, X(f.x), Y(f.y), state.now);
+    for (const t of snap.tanks) this.tank(t, frame.tanks[t.id] || [t.x, t.y], X, Y, state);
+    for (const f of snap.flags) if (f.carrier) this.flag(f, X(f.x), Y(f.y) - size * 0.4, state.now);
+    for (const b of snap.bullets) this.bullet(b, X, Y, k);
+
+    for (const s of this.sparks) {
+      s.t += dt;
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      s.vx *= 1 - 3 * dt; s.vy *= 1 - 3 * dt;
+      const left = 1 - s.t / s.life;
+      if (left <= 0) continue;
+      const r = Math.max(1, Math.round(size / 9 * (0.4 + left)));
+      g.globalAlpha = Math.min(1, left * 1.6);
+      g.fillStyle = s.color;
+      g.fillRect(X(s.x) - r / 2, Y(s.y) - r / 2, r, r);
+    }
+    g.globalAlpha = 1;
+    this.sparks = this.sparks.filter((s) => s.t < s.life);
+
+    if (snap.zone) this.zone(snap.zone, X, Y);
+    for (const t of snap.tanks) this.label(t, frame.tanks[t.id] || [t.x, t.y], X, Y, state);
+    for (const c of state.calls.values()) this.call(c, X, Y, state.now);
+  }
+
+  fogOver(X, Y) {
+    const { g, map, fog, fogData } = this;
+    const light = this.core.light(map.w * map.h);
+    for (let i = 0; i < light.length; i++) fogData.data[i * 4 + 3] = (255 - light[i]) * 0.58;
+    fog.getContext('2d').putImageData(fogData, 0, 0);
+    g.imageSmoothingEnabled = true;
+    g.drawImage(fog, X(0), Y(0), map.w * this.size, map.h * this.size);
+    g.imageSmoothingEnabled = false;
+  }
+
+  point(p, i, X, Y, k) {
+    const { g, size } = this;
+    const [x, y, r] = [X(p.x2 / 2), Y(p.y2 / 2), 17 * k];
+    const col = COLORS[p.owner] || '#c8ccd8';
+    g.beginPath(); g.arc(x, y, r, 0, 7);
+    g.globalAlpha = 0.12; g.fillStyle = col; g.fill();
+    g.globalAlpha = 0.45; g.strokeStyle = col; g.lineWidth = size / 12; g.stroke();
+    g.globalAlpha = 1;
+    if (p.progress) {
+      g.beginPath();
+      g.arc(x, y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.abs(p.progress) / 100);
+      g.strokeStyle = p.progress < 0 ? COLORS.Red : COLORS.Blue;
+      g.lineWidth = size / 7; g.stroke();
+    }
+    g.globalAlpha = 0.5;
+    this.text('ABCDE'[i], x, y + size * 0.3, size * 0.9, p.contested ? '#ffe650' : col);
+    g.globalAlpha = 1;
+  }
+
+  pickup(p, X, Y, now) {
+    const { g, size } = this;
+    const col = COLORS.pickups[p.kind];
+    const d = Math.max(1, Math.round(size / 12));
+    const s = 9 * d;
+    const x = Math.round(X(p.x + 0.5) - s / 2);
+    const y = Math.round(Y(p.y + 0.5) - s / 2 + Math.sin(now * 3 + p.x) * size * 0.05);
+    g.globalAlpha = 0.22 + 0.1 * Math.sin(now * 4);
+    g.fillStyle = col;
+    g.fillRect(x - d, y - d, s + 2 * d, s + 2 * d);
+    g.globalAlpha = 1;
+    g.fillStyle = '#14151c';
+    g.fillRect(x, y, s, s);
+    this.icon(g, p.kind, x + d, y + d, d);
+  }
+
+  icon(g, kind, x, y, d) {
+    g.fillStyle = COLORS.pickups[kind];
+    ICONS[kind].forEach((row, j) => {
+      for (let i = 0; i < 7; i++) if (row[i] === '1') g.fillRect(x + i * d, y + j * d, d, d);
+    });
+  }
+
+  flag(f, x, y, now) {
+    const { g, size } = this;
+    const d = Math.max(1, Math.round(size / 14));
+    g.fillStyle = '#f0f0f0';
+    g.fillRect(Math.round(x) - 2 * d, Math.round(y) - 9 * d, d, 14 * d);
+    g.fillStyle = COLORS[f.team];
+    for (let i = 0; i < 8; i++) {
+      const wave = Math.round(Math.sin(now * 6 + i * 0.8) * 0.8 * Math.min(1, i / 2));
+      g.fillRect(Math.round(x) + (i - 1) * d, Math.round(y) + (wave - 9) * d, d, 6 * d);
+    }
+  }
+
+  tank(t, [px, py], X, Y, state) {
+    const { g, map, size } = this;
+    const color = playerColor(t.id, t.team, state.me);
+    const old = this.trails.get(t.id) || { x: px, y: py, way: 0 };
+    const way = old.way + Math.min(4, Math.abs(px - old.x) + Math.abs(py - old.y));
+    this.trails.set(t.id, { x: px, y: py, way });
+    const img = tankSprite(t.class, color, Math.floor(way * 1.5) % 3);
+    const [x, y] = [X(px), Y(py)];
+    const u = size / 16;
+    if (t.protected && Math.floor(state.now * 8) % 2) g.globalAlpha = 0.45;
+    if (t.ghost) g.globalAlpha = 0.4;
+    g.save();
+    g.translate(Math.round(x + size / 2), Math.round(y + size / 2));
+    g.rotate(TURN[t.dir] * Math.PI / 2);
+    g.fillStyle = 'rgba(0,0,0,.35)';
+    g.fillRect(-size / 2 - u, -size / 2 + u, size + 2 * u, size + u);
+    g.drawImage(img, -size / 2, -size / 2 - 4 * u, size, size * 20 / 16);
+    g.restore();
+    g.globalAlpha = 1;
+    // Куст прикрывает танк, мост или туннель — того, кто под ним.
+    const s = this.side;
+    for (let ty = Math.floor(py / TILE); ty <= Math.floor((py + TILE - 0.01) / TILE); ty++) {
+      for (let tx = Math.floor(px / TILE); tx <= Math.floor((px + TILE - 0.01) / TILE); tx++) {
+        const kind = map.tiles[ty * map.w + tx];
+        const over = kind === 'Bush' ? 0.55 : SPANS.has(kind) && !t.up ? 0.8 : 0;
+        if (!over || tx < 0 || ty < 0 || tx >= map.w || ty >= map.h) continue;
+        g.globalAlpha = over;
+        g.drawImage(this.ground, tx * s, ty * s, s, s, Math.round(X(tx * TILE)), Math.round(Y(ty * TILE)), size, size);
+      }
+    }
+    g.globalAlpha = 1;
+    if (t.shield) {
+      g.beginPath(); g.arc(x + size / 2, y + size / 2, size * 0.78, 0, 7);
+      g.strokeStyle = '#5ae6ff'; g.lineWidth = Math.max(2, size / 14); g.stroke();
+      g.globalAlpha = 0.12; g.fillStyle = '#5ae6ff'; g.fill(); g.globalAlpha = 1;
+    }
+  }
+
+  bullet(b, X, Y, k) {
+    const { g } = this;
+    const [dx, dy] = STEP[b.dir];
+    const r = b.heavy ? 1.7 : 1.1;
+    const [x, y] = [X(b.x + 0.5), Y(b.y + 0.5)];
+    for (let i = 5; i >= 0; i--) {
+      g.globalAlpha = i ? 0.3 - i * 0.045 : 1;
+      const w = r * k * (i ? 0.8 : 1);
+      g.fillStyle = i ? (b.heavy ? '#ff5a3c' : '#ffb43c') : '#fff6d2';
+      g.fillRect(x - dx * i * k * 0.8 - w / 2, y - dy * i * k * 0.8 - w / 2, w, w);
+    }
+    g.globalAlpha = 1;
+  }
+
+  zone(z, X, Y) {
+    const { g, el } = this;
+    const [a, b, c, d] = [X(z.x0), Y(z.y0), X(z.x1 + 1), Y(z.y1 + 1)];
+    g.fillStyle = 'rgba(220,40,110,.26)';
+    g.beginPath();
+    g.rect(0, 0, el.width, el.height);
+    g.rect(a, b, c - a, d - b);
+    g.fill('evenodd');
+    g.strokeStyle = '#ff5096'; g.lineWidth = 3;
+    g.strokeRect(a, b, c - a, d - b);
+  }
+
+  text(s, x, y, px, color) {
+    const { g } = this;
+    g.font = `700 ${Math.round(px)}px system-ui, sans-serif`;
+    g.textAlign = 'center';
+    g.lineJoin = 'round';
+    g.lineWidth = Math.max(2, px / 4);
+    g.strokeStyle = 'rgba(8,8,14,.8)';
+    g.strokeText(s, x, y);
+    g.fillStyle = color;
+    g.fillText(s, x, y);
+  }
+
+  label(t, [px, py], X, Y, state) {
+    const { g, size, dpr } = this;
+    const who = state.roster.get(t.id);
+    const max = state.hp[t.class];
+    const [x, y] = [X(px + TILE / 2), Y(py)];
+    const w = size * 0.9;
+    const h = Math.max(3, Math.round(size / 11));
+    const top = Math.round(y - size * 0.42);
+    g.fillStyle = 'rgba(8,8,14,.8)';
+    g.fillRect(x - w / 2 - 1, top - 1, w + 2, h + 2);
+    const part = t.hp / max;
+    g.fillStyle = part > 0.6 ? '#5adc6e' : part > 0.3 ? '#ffc83c' : '#f05050';
+    for (let i = 0; i < t.hp; i++) g.fillRect(x - w / 2 + i * w / max, top, w / max - 1, h);
+    if (who && t.id !== state.me) this.text(who.name, x, top - 5 * dpr, 11 * dpr, playerColor(t.id, t.team, state.me));
+    const r = state.reactions.get(t.id);
+    if (r) {
+      const age = state.now - r.at;
+      this.text(r.emoji, x, top - 18 * dpr - Math.min(1, age * 4) * 8 * dpr, 24 * dpr, '#fff');
+    }
+  }
+
+  call(c, X, Y, now) {
+    const { g, el, size, dpr } = this;
+    const col = COLORS.calls[c.call];
+    const [x, y] = [X(c.x), Y(c.y)];
+    const pad = 46 * dpr;
+    const [cx, cy] = [Math.min(el.width - pad, Math.max(pad, x)), Math.min(el.height - pad, Math.max(pad, y))];
+    g.strokeStyle = col; g.fillStyle = col; g.lineWidth = Math.max(2, size / 12);
+    if (cx === x && cy === y) {
+      const r = size * (0.9 + 0.25 * Math.sin(now * 6));
+      g.beginPath(); g.arc(x, y, r, 0, 7); g.stroke();
+      this.text(c.title, x, y + size * 1.7, 13 * dpr, col);
+    } else {
+      const a = Math.atan2(y - cy, x - cx);
+      g.save(); g.translate(cx, cy); g.rotate(a);
+      g.beginPath(); g.moveTo(16 * dpr, 0); g.lineTo(-7 * dpr, -11 * dpr); g.lineTo(-7 * dpr, 11 * dpr); g.fill();
+      g.restore();
+      this.text(c.title, cx, cy + 28 * dpr, 12 * dpr, col);
+    }
+  }
+
+  minimap(el, frame, state) {
+    const { map } = this;
+    const k = Math.max(2, Math.floor(el.clientWidth * (this.dpr || 1) / map.w));
+    if (el.width !== map.w * k || el.height !== map.h * k) [el.width, el.height] = [map.w * k, map.h * k];
+    const g = el.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.drawImage(this.mini, 0, 0, el.width, el.height);
+    const dot = (x, y, col, r) => {
+      g.fillStyle = col;
+      g.fillRect(x / TILE * k - r * k, y / TILE * k - r * k, 2 * r * k, 2 * r * k);
+    };
+    const { snap } = frame;
+    for (const p of snap.points) {
+      g.beginPath(); g.arc(p.x2 / 10 * k, p.y2 / 10 * k, 3.4 * k, 0, 7);
+      g.strokeStyle = COLORS[p.owner] || '#e6e8f0'; g.lineWidth = k * 0.8; g.stroke();
+    }
+    for (const f of snap.flags) dot(f.x, f.y, COLORS[f.team], 1.6);
+    for (const c of state.calls.values()) dot(c.x, c.y, COLORS.calls[c.call], 1.5);
+    for (const t of snap.tanks) dot(t.x + 2.5, t.y + 2.5, t.id === state.me ? '#fff' : playerColor(t.id, t.team, state.me), 1.1);
+    if (snap.zone) {
+      const z = snap.zone;
+      g.strokeStyle = '#ff5096'; g.lineWidth = k;
+      g.strokeRect(z.x0 / TILE * k, z.y0 / TILE * k, (z.x1 - z.x0) / TILE * k, (z.y1 - z.y0) / TILE * k);
+    }
+  }
+}
+
+// Картинка танка или ящика для меню.
+export function tankPicture(el, cls, color) {
+  [el.width, el.height] = [16, 20];
+  el.getContext('2d').drawImage(tankSprite(cls, color, 0), 0, 0);
+}
+
+export function pickupPicture(el, kind) {
+  [el.width, el.height] = [7, 7];
+  Field.prototype.icon(el.getContext('2d'), kind, 0, 0, 1);
+}
+
+// Карта целиком для списка боёв.
+export function mapPicture(el, map) {
+  [el.width, el.height] = [map.w, map.h];
+  const g = el.getContext('2d');
+  map.tiles.forEach((t, i) => {
+    g.fillStyle = map.high[i] && t === 'Floor' ? '#4a465a' : MINI[t];
+    g.fillRect(i % map.w, Math.floor(i / map.w), 1, 1);
+  });
+}

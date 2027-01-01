@@ -123,15 +123,31 @@ fn frame(body: &[u8]) -> Vec<u8> {
 /// Рукопожатие со стороны клиента. Возвращает и ключ сервера: доверять ли
 /// ему, решает вызывающий — до отправки чего-либо секретного.
 pub fn connect(stream: &mut (impl Read + Write)) -> io::Result<(Sealer, Opener, Vec<u8>)> {
-    let mut hs = builder()?.build_initiator().map_err(bad_data)?;
-    let mut buf = [0u8; REPLY_MAX];
-    let n = hs.write_message(&[], &mut buf).map_err(bad_data)?;
-    stream.write_all(&frame(&buf[..n]))?;
-    let reply = read_frame(stream, REPLY_MAX)?;
-    hs.read_message(&reply, &mut buf).map_err(bad_data)?;
-    let key = hs.get_remote_static().ok_or_else(|| bad_data("сервер не показал ключ"))?.to_vec();
-    let (sealer, opener) = split(hs)?;
-    Ok((sealer, opener, key))
+    let (greeting, first) = Greeting::new()?;
+    stream.write_all(&first)?;
+    greeting.finish(&read_frame(stream, REPLY_MAX)?)
+}
+
+/// То же по шагам: в браузере ждать ответа нельзя.
+pub struct Greeting(HandshakeState);
+
+impl Greeting {
+    /// И первый кадр для сервера.
+    pub fn new() -> io::Result<(Self, Vec<u8>)> {
+        let mut hs = builder()?.build_initiator().map_err(bad_data)?;
+        let mut buf = [0u8; REPLY_MAX];
+        let n = hs.write_message(&[], &mut buf).map_err(bad_data)?;
+        Ok((Self(hs), frame(&buf[..n])))
+    }
+
+    /// `reply` — тело ответного кадра.
+    pub fn finish(mut self, reply: &[u8]) -> io::Result<(Sealer, Opener, Vec<u8>)> {
+        let mut buf = [0u8; REPLY_MAX];
+        self.0.read_message(reply, &mut buf).map_err(bad_data)?;
+        let key = self.0.get_remote_static().ok_or_else(|| bad_data("сервер не показал ключ"))?.to_vec();
+        let (sealer, opener) = split(self.0)?;
+        Ok((sealer, opener, key))
+    }
 }
 
 /// Рукопожатие со стороны сервера: первое сообщение клиента → ответный кадр.

@@ -2,14 +2,14 @@
 
 use crate::hub::{Hub, Peer, OUT_QUEUE};
 use crate::room::{Cmd, Setup};
+use crate::web;
 use protocol::crypto::{accept, Opener, Sealer, FIRST_LEN, OVERHEAD};
 use protocol::*;
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::time::timeout;
@@ -46,10 +46,19 @@ impl Limiter {
     }
 }
 
+/// Откуда читаем: сокет игры или мост к браузеру.
+trait Input: AsyncRead + Unpin + Send {}
+impl<T: AsyncRead + Unpin + Send> Input for T {}
+
 /// Рукопожатие. До него сервер ничего не принимает и не отправляет открыто.
-async fn secure(hub: &Hub, r: &mut OwnedReadHalf, w: &mut OwnedWriteHalf) -> io::Result<(Sealer, Opener)> {
-    let len = r.read_u16_le().await? as usize;
-    if len != FIRST_LEN {
+/// `start` — первые два байта разговора.
+async fn secure(
+    hub: &Hub,
+    start: [u8; 2],
+    r: &mut impl Input,
+    w: &mut (impl AsyncWrite + Unpin),
+) -> io::Result<(Sealer, Opener)> {
+    if u16::from_le_bytes(start) as usize != FIRST_LEN {
         // Так начинает разговор клиент до появления шифрования.
         let text = "Сервер шифрует соединение: обновите игру".into();
         let _ = w.write_all(&encode(&ServerMsg::Fatal(text))?).await;
@@ -62,7 +71,7 @@ async fn secure(hub: &Hub, r: &mut OwnedReadHalf, w: &mut OwnedWriteHalf) -> io:
     Ok((sealer, opener))
 }
 
-async fn read_frame(r: &mut OwnedReadHalf, opener: &mut Opener) -> io::Result<ClientMsg> {
+async fn read_frame(r: &mut impl Input, opener: &mut Opener) -> io::Result<ClientMsg> {
     let len = r.read_u16_le().await? as usize;
     if len > MAX_CLIENT_FRAME + OVERHEAD {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "слишком большой кадр"));
@@ -73,7 +82,7 @@ async fn read_frame(r: &mut OwnedReadHalf, opener: &mut Opener) -> io::Result<Cl
 }
 
 async fn write_loop(
-    mut w: OwnedWriteHalf,
+    mut w: impl AsyncWrite + Unpin,
     mut sealer: Sealer,
     mut rx: mpsc::Receiver<Arc<[u8]>>,
     kick: Arc<Notify>,
@@ -89,22 +98,45 @@ async fn write_loop(
     let _ = w.shutdown().await;
 }
 
-pub async fn serve(hub: Arc<Hub>, stream: TcpStream, ip: IpAddr) {
+pub async fn serve(hub: Arc<Hub>, mut stream: TcpStream, ip: IpAddr) {
     if !hub.ip_enter(ip) {
         return;
     }
     let _ = stream.set_nodelay(true);
-    let (mut reader, mut w) = stream.into_split();
-    let Ok(Ok((sealer, mut opener))) = timeout(HELLO_TIMEOUT, secure(&hub, &mut reader, &mut w)).await else {
-        return hub.ip_exit(ip);
-    };
+    let mut start = [0; 2];
+    if let Ok(Ok(_)) = timeout(HELLO_TIMEOUT, stream.read_exact(&mut start)).await {
+        if start == *web::START {
+            // Браузер: после моста разговор идёт так же, как с игрой.
+            if let Some(mut pipe) = web::answer(stream).await {
+                if let Ok(Ok(_)) = timeout(HELLO_TIMEOUT, pipe.read_exact(&mut start)).await {
+                    let (r, w) = tokio::io::split(pipe);
+                    talk(&hub, start, r, w, ip).await;
+                }
+            }
+        } else {
+            let (r, w) = stream.into_split();
+            talk(&hub, start, r, w, ip).await;
+        }
+    }
+    hub.ip_exit(ip);
+}
+
+async fn talk(
+    hub: &Arc<Hub>,
+    start: [u8; 2],
+    mut reader: impl Input,
+    mut w: impl AsyncWrite + Unpin + Send + 'static,
+    ip: IpAddr,
+) {
+    let hello = timeout(HELLO_TIMEOUT, secure(hub, start, &mut reader, &mut w));
+    let Ok(Ok((sealer, mut opener))) = hello.await else { return };
     let (tx, rx) = mpsc::channel(OUT_QUEUE);
     let kick = Arc::new(Notify::new());
     let mut writer = tokio::spawn(write_loop(w, sealer, rx, kick.clone()));
 
     let mut peer = Peer { id: hub.next_id(), name: String::new(), tx, kick };
     match timeout(HELLO_TIMEOUT, read_frame(&mut reader, &mut opener)).await {
-        Ok(Ok(ClientMsg::Hello { version, name, token })) => match login(&hub, ip, version, &name, token) {
+        Ok(Ok(ClientMsg::Hello { version, name, token })) => match login(hub, ip, version, &name, token) {
             Ok((name, token)) => {
                 peer.name = name;
                 peer.send(&ServerMsg::Welcome {
@@ -128,7 +160,6 @@ pub async fn serve(hub: Arc<Hub>, stream: TcpStream, ip: IpAddr) {
     if timeout(Duration::from_secs(1), &mut writer).await.is_err() {
         writer.abort();
     }
-    hub.ip_exit(ip);
 }
 
 fn login(
@@ -183,7 +214,7 @@ impl Session {
         }
     }
 
-    async fn run(mut self, reader: &mut OwnedReadHalf, opener: &mut Opener) -> String {
+    async fn run(mut self, reader: &mut impl Input, opener: &mut Opener) -> String {
         let mut rate = Limiter::new(60.0, 120.0);
         let mut violations = 0;
         // Нарушителю место не держим, остальные могут вернуться после обрыва.

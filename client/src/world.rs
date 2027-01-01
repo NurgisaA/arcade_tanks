@@ -18,7 +18,7 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use std::time::{Duration, Instant};
 
-pub type Rgb = [u8; 3];
+pub use view::{hash, Rgb};
 
 pub const RED: Rgb = [240, 80, 80];
 pub const BLUE: Rgb = [80, 150, 255];
@@ -188,11 +188,6 @@ impl Scale {
             self.corner(v)
         }
     }
-}
-
-pub(crate) fn hash(x: i32, y: i32) -> u32 {
-    let h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
-    (h ^ (h >> 13)).wrapping_mul(1_274_126_177) >> 16
 }
 
 fn tile_pixel(t: Tile, x: i32, y: i32, tick: u32, ts: i32) -> Rgb {
