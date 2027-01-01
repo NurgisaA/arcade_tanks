@@ -229,7 +229,8 @@ const handlers = {
     if (!match) return;
     match.rows = rows;
     match.roster = new Map(rows.map((r) => [r.id, r]));
-    if ($('dialog').dataset.kind === 'roster') openRoster();
+    if ($('dialog').open && $('dialog').dataset.kind === 'roster') openRoster();
+    if (!$('scores').hidden) showScores(true);
   },
   Feed(e) {
     if (match) feed(e);
@@ -584,7 +585,7 @@ function openReport() {
     foot(closing('Дальше')));
 }
 
-function openRoster() {
+function rosterTable() {
   const teams = teamsIn(match.mode);
   const rows = [...match.rows].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths).map((r, i) => {
     const note = r.away ? ' (нет связи)' : r.alive ? '' : ' (подбит)';
@@ -594,8 +595,20 @@ function openRoster() {
     return tr;
   });
   const head = ['', 'Игрок', 'Убил', 'Погиб', ...(teams ? ['Захваты'] : [])];
-  dialog('roster', el('h2', { textContent: title('modes', match.mode) }),
-    el('table', {}, el('tr', {}, ...head.map((t) => el('th', { textContent: t }))), ...rows),
+  return [el('h2', { textContent: title('modes', match.mode) }),
+    el('table', {}, el('tr', {}, ...head.map((t) => el('th', { textContent: t }))), ...rows)];
+}
+
+// С клавиатуры таблица видна, пока держат Tab, и управлять танком не мешает.
+function showScores(on) {
+  $('scores').hidden = !on;
+  if (on) $('scores').replaceChildren(...rosterTable());
+  $('scores').classList.toggle('dense', match?.rows.length > 16);
+}
+
+// На телефоне держать нечего: там это обычное окно.
+function openRoster() {
+  dialog('roster', ...rosterTable(),
     foot(app.report ? el('button', { textContent: 'Итоги прошлого боя', onclick: () => { $('dialog').close(); openReport(); } }) : null, closing()));
 }
 
@@ -603,14 +616,14 @@ function openHelp() {
   const touch = document.body.classList.contains('touch');
   const keys = match?.watch
     ? [['Тяните по полю', 'двигать камеру'], ['Касание по танку', 'следить за ним'], ['WASD, стрелки', 'двигать камеру'],
-      ['Колесо, Z', 'масштаб'], ['M', 'мини-карта'], ['Tab', 'таблица игроков'], ['Esc', 'выйти из просмотра']]
+      ['Колесо, Z', 'масштаб'], ['M', 'мини-карта'], ['Tab, держать', 'таблица игроков'], ['Esc', 'выйти из просмотра']]
     : touch
     ? [['Левая половина', 'ведите палец туда, куда ехать'], ['Огонь', 'держите, чтобы стрелять'], ['Блок', 'кирпич перед танком'],
       ['Метка', 'зовёт свою команду, приедут и боты'], ['Класс', 'новый танк со следующего появления'], ['Счёт', 'таблица игроков'], ['Два пальца', 'масштаб']]
     : [['WASD, стрелки', 'ехать'], ['Пробел', 'огонь'], ['F', 'кирпичный блок перед танком'], ['G, затем 1–3', 'метка своей команде'],
       ['R, затем 1–6', 'реакция'], ['Q', 'сменить класс со следующего появления'], ['Enter, T', 'чат всем, чат команде'],
       ['/start, /pause', 'в чате: начать бой, поставить или снять паузу'],
-      ['Z, M', 'масштаб, мини-карта'], ['Tab', 'таблица игроков'], ['Esc', 'выйти из боя']];
+      ['Z, M', 'масштаб, мини-карта'], ['Tab, держать', 'таблица игроков'], ['Esc', 'выйти из боя']];
   const legend = about.pickups.map((p) => {
     const c = el('canvas');
     pickupPicture(c, p.id);
@@ -712,6 +725,7 @@ function shoot(which, on) {
   steer();
 }
 function stopControls() {
+  showScores(false);
   Object.assign(pad, { keys: [], stick: null, space: false, button: false, fireUntil: 0 });
   stick.drop?.();
   $('fire').classList.remove('on');
@@ -739,7 +753,7 @@ addEventListener('keydown', (e) => {
     KeyF: () => send('Build'), KeyG: () => openMenu('calls'), KeyR: () => openMenu('reactions'),
     KeyQ: nextClass, KeyZ: nextZoom, KeyM: () => { $('minimap').hidden = !$('minimap').hidden; },
     KeyT: () => openChat(true), Enter: () => openChat(false), NumpadEnter: () => openChat(false),
-    Tab: openRoster, KeyI: openReport, F1: openHelp, Slash: openHelp,
+    Tab: () => showScores(true), KeyI: openReport, F1: openHelp, Slash: openHelp,
     Escape: () => (menuKind ? closeMenu() : askExit()),
   }[e.code];
   if (!act) return;
@@ -749,6 +763,7 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => {
   if (e.code in KEYS) { pad.keys = pad.keys.filter((k) => k !== e.code); steer(); }
   if (e.code === 'Space') shoot('space', false);
+  if (e.code === 'Tab') showScores(false);
 });
 addEventListener('blur', stopControls);
 

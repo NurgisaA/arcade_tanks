@@ -92,6 +92,8 @@ tr.own { background: rgba(255, 200, 110, .12); }
 #feed { margin-top: .4rem; font-size: .82rem; text-align: right; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
 #feed p { overflow-wrap: anywhere; }
 #middle { position: absolute; left: 50%; top: 24%; transform: translateX(-50%); text-align: center; font-size: 1.35rem; font-weight: 700; text-shadow: 0 2px 8px #000, 0 0 3px #000; pointer-events: none; width: min(90%, 34rem); white-space: pre-line; }
+#scores { position: absolute; z-index: 5; left: 50%; top: 12%; transform: translateX(-50%); width: min(38rem, calc(100% - 1.2rem)); max-height: 76%; overflow: hidden; padding: .9rem 1.1rem; background: rgba(14, 15, 21, .92); pointer-events: none; }
+#scores.dense td { font-size: .78rem; line-height: 1.1; padding-block: .08rem; }
 #log { position: absolute; left: calc(.7rem + var(--l)); bottom: calc(4.2rem + var(--b)); max-width: min(24rem, 55%); font-size: .9rem; text-shadow: 0 1px 3px #000, 0 0 2px #000; pointer-events: none; }
 #chat { position: absolute; z-index: 5; left: calc(.6rem + var(--l)); right: calc(.6rem + var(--r)); bottom: calc(.6rem + var(--b)); max-width: 34rem; display: flex; gap: .4rem; align-items: center; background: var(--steel); padding: .4rem; border-radius: 4px; }
 #menu { position: absolute; z-index: 4; left: 50%; bottom: calc(4.4rem + var(--b)); transform: translateX(-50%); display: flex; gap: .4rem; padding: .5rem; max-width: calc(100% - 1rem); flex-wrap: wrap; justify-content: center; }
