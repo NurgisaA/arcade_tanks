@@ -1,6 +1,6 @@
 //! Экраны и панели.
 
-use crate::app::{App, Chat, Match, Save, Screen};
+use crate::app::{App, Chat, Match, Menu, Save, Screen};
 use crate::profile::Zoom;
 use crate::world::{self, color, pickup_color, player_color, Rgb, BLUE, RED};
 use crate::{crew, help, points, preview, report};
@@ -570,7 +570,7 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
     keys.extend(stop);
     keys.push(("F", "блок"));
     if teams {
-        keys.push(("GHV", "метки"));
+        keys.push(("G", "метки"));
     }
     // На узком экране хвост не помещается: выход важнее прочего.
     let exit = ("Esc", "выйти");
@@ -580,7 +580,7 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
     if app.report.is_some() {
         keys.push(("I", "итоги"));
     }
-    keys.extend([("?", "помощь"), ("1-6", "реакции")]);
+    keys.extend([("?", "помощь"), ("R", "реакции")]);
     if let Some(p) = &app.demo {
         let clock = |t: f64| format!("{}:{:02}", t as u32 / 60, t as u32 % 60);
         let state = match (p.ended(), p.paused) {
@@ -610,9 +610,40 @@ fn game(f: &mut Frame, app: &App, m: &Match) {
     top_bar(f, top, app, m, s);
     sidebar(f, right, app, m, s);
     overlay(f, field, app, s);
-    if let (Some(text), None) = (app.tips.text(), app.rejoin_left()) {
+    if let Some(kind) = app.menu() {
+        menu(f, field, kind);
+    } else if let (Some(text), None) = (app.tips.text(), app.rejoin_left()) {
         tip(f, field, text);
     }
+}
+
+/// Открытый список: цифры и что они выбирают. На узком поле — столбиком.
+fn menu(f: &mut Frame, field: Rect, kind: Menu) {
+    let item = |(i, text): (usize, &&str)| {
+        vec![
+            Span::from(format!(" {} ", i + 1)).bold().fg(color(BG)).bg(color(ACCENT)),
+            paint(format!(" {text}  "), TEXT),
+        ]
+    };
+    let items = kind.items();
+    let cells: Vec<Vec<Span>> = items.iter().enumerate().map(item).collect();
+    let line = Line::from(cells.concat());
+    let lines = match line.width() as u16 + 4 <= field.width {
+        true => vec![line],
+        false => cells.into_iter().map(Line::from).collect(),
+    };
+    let w = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 3;
+    let h = lines.len() as u16 + 2;
+    if w > field.width || h > field.height {
+        return;
+    }
+    let area = Rect { x: field.x + (field.width - w) / 2, y: field.bottom() - h, width: w, height: h };
+    let (title, col) = match kind {
+        Menu::Calls => ("Метка команде", CYAN),
+        Menu::Reactions => ("Реакция", PINK),
+    };
+    f.render_widget(Clear, area);
+    f.render_widget(Paragraph::new(lines).block(panel(title, col)), area);
 }
 
 /// Подсказка у нижнего края поля: не заслоняет танк, он в середине.
@@ -800,7 +831,7 @@ fn sidebar(f: &mut Frame, area: Rect, app: &App, m: &Match, s: &Snapshot) {
         Line::from(spans)
     };
     let lines = vec![react_line(0..3), react_line(3..6)];
-    f.render_widget(Paragraph::new(lines).block(panel("Реакции", PINK)), react);
+    f.render_widget(Paragraph::new(lines).block(panel("Реакции: R и цифра", PINK)), react);
 
     let keep = feed.height.saturating_sub(2) as usize;
     let skip = m.feed.len().saturating_sub(keep);

@@ -408,6 +408,8 @@ pub enum TeamCall {
 }
 
 impl TeamCall {
+    pub const ALL: [TeamCall; 3] = [TeamCall::Attack, TeamCall::Help, TeamCall::Defend];
+
     pub fn title(self) -> &'static str {
         match self {
             TeamCall::Attack => "Атакуем!",

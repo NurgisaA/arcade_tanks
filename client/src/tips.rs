@@ -146,9 +146,9 @@ const TIPS: &[Tip] = &[
         when: |c| c.alive() && c.s.you.blocks > 0,
     },
     Tip {
-        id: "calls",
-        keys: "ghv",
-        text: "G — «Атакуем!», H — «Помогите!», V — «Держим!»: приедут и боты",
+        id: "calls-menu",
+        keys: "g",
+        text: "G и цифра — метка команде: приедут и боты. R и цифра — реакция",
         when: |c| c.alive() && c.mode.has_teams(),
     },
     Tip {
@@ -274,7 +274,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(shown, ["drive", "fire", "goal-ctf", "fog", "calls", "view", "help"]);
+        assert_eq!(shown, ["drive", "fire", "goal-ctf", "fog", "calls-menu", "view", "help"]);
         assert!(tips.text().is_none());
     }
 

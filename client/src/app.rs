@@ -1,6 +1,6 @@
 //! Состояние клиента. Здесь нет игровой логики: только то, что прислал сервер.
 
-use crate::controls::{latin, Controls};
+use crate::controls::{digit, latin, Controls};
 use crate::crew::{self, Editor};
 use crate::demo::{Download, Player};
 use crate::fog::Fog;
@@ -150,6 +150,8 @@ pub struct App {
     pub report: Option<Report>,
     /// Открыты ли они посреди следующего боя.
     pub show_report: bool,
+    /// Открытый список и когда его открыли.
+    menu: Option<(Menu, Instant)>,
     pub save: Save,
     /// Экран входа: 0 — имя, 1 — адрес, дальше найденные серверы.
     pub field: usize,
@@ -184,6 +186,25 @@ pub struct App {
     next_refresh: Instant,
 }
 
+/// Список в бою: буква открывает его, цифра выбирает.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Menu {
+    Calls,
+    Reactions,
+}
+
+impl Menu {
+    /// Столько ждём цифру.
+    const WAIT: Duration = Duration::from_secs(4);
+
+    pub fn items(self) -> Vec<&'static str> {
+        match self {
+            Menu::Calls => TeamCall::ALL.iter().map(|c| c.title()).collect(),
+            Menu::Reactions => Reaction::ALL.iter().map(|r| r.emoji()).collect(),
+        }
+    }
+}
+
 impl App {
     pub fn new(profile: Profile, releases: bool) -> Self {
         let field = if profile.name.is_empty() { 0 } else { 1 };
@@ -197,6 +218,7 @@ impl App {
             demo: None,
             report: None,
             show_report: false,
+            menu: None,
             save: Save::None,
             field,
             connecting: None,
@@ -701,8 +723,8 @@ impl App {
         if k.kind == KeyEventKind::Release || ctrl {
             return;
         }
-        // Удержание не должно ставить блок за блоком и сыпать метками.
-        let build = matches!(k.code, KeyCode::Char(c) if "fghv".contains(latin(c)));
+        // Удержание не должно ставить блок за блоком и мигать списком.
+        let build = matches!(k.code, KeyCode::Char(c) if "fgr".contains(latin(c)));
         if build && !typing && k.kind == KeyEventKind::Repeat && matches!(self.screen, Screen::Game(_)) {
             return;
         }
@@ -989,15 +1011,41 @@ impl App {
         }
     }
 
-    fn call(&mut self, call: TeamCall) {
-        if matches!(&self.screen, Screen::Game(m) if m.mode.has_teams()) {
-            self.send(ClientMsg::Call(call));
-        } else {
-            self.say("Метки работают только в командных режимах");
+    pub fn menu(&self) -> Option<Menu> {
+        self.menu.filter(|(_, since)| since.elapsed() < Menu::WAIT).map(|m| m.0)
+    }
+
+    fn toggle_menu(&mut self, menu: Menu) {
+        let teams = matches!(&self.screen, Screen::Game(m) if m.mode.has_teams());
+        if menu == Menu::Calls && !teams {
+            return self.say("Метки работают только в командных режимах");
         }
+        self.menu = (self.menu() != Some(menu)).then(|| (menu, Instant::now()));
+    }
+
+    /// Клавиша при открытом списке. `false` — она не для него.
+    fn menu_key(&mut self, code: KeyCode) -> bool {
+        let Some(menu) = self.menu() else { return false };
+        let msg = match code {
+            KeyCode::Esc => None,
+            KeyCode::Char(c) => match (menu, digit(c).and_then(|n| n.checked_sub(1))) {
+                (Menu::Calls, Some(n)) => TeamCall::ALL.get(n).copied().map(ClientMsg::Call),
+                (Menu::Reactions, Some(n)) => Reaction::ALL.get(n).copied().map(ClientMsg::React),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        self.menu = None;
+        if let Some(msg) = msg {
+            self.send(msg);
+        }
+        true
     }
 
     fn game_key(&mut self, code: KeyCode) {
+        if self.menu_key(code) {
+            return;
+        }
         match code {
             KeyCode::Esc if self.show_report => self.show_report = false,
             KeyCode::Esc => self.send(ClientMsg::LeaveRoom),
@@ -1010,14 +1058,10 @@ impl App {
                 }
             }
             KeyCode::Enter => self.open_chat(false),
-            KeyCode::Char(c @ '1'..='6') => {
-                self.send(ClientMsg::React(Reaction::ALL[c as usize - '1' as usize]));
-            }
             KeyCode::Char(c) if latin(c) == 'q' => self.cycle_class(),
             KeyCode::Char(c) if latin(c) == 'f' => self.send(ClientMsg::Build),
-            KeyCode::Char(c) if latin(c) == 'g' => self.call(TeamCall::Attack),
-            KeyCode::Char(c) if latin(c) == 'h' => self.call(TeamCall::Help),
-            KeyCode::Char(c) if latin(c) == 'v' => self.call(TeamCall::Defend),
+            KeyCode::Char(c) if latin(c) == 'g' => self.toggle_menu(Menu::Calls),
+            KeyCode::Char(c) if latin(c) == 'r' => self.toggle_menu(Menu::Reactions),
             KeyCode::Char(c) if latin(c) == 'z' => self.profile.zoom = self.profile.zoom.next(),
             KeyCode::Char(c) if latin(c) == 'm' => self.profile.minimap = !self.profile.minimap,
             KeyCode::Char(c) if latin(c) == 't' => {

@@ -17,6 +17,13 @@ pub fn latin(c: char) -> char {
     RU.chars().position(|r| r == c).and_then(|i| EN.chars().nth(i)).unwrap_or(c)
 }
 
+/// Цифра на клавише. В казахской раскладке на их месте буквы.
+pub fn digit(c: char) -> Option<usize> {
+    const KZ: &str = "\"әіңғ,";
+    let c = c.to_lowercase().next().unwrap_or(c);
+    KZ.chars().position(|k| k == c).map(|i| i + 1).or(c.to_digit(10).map(|d| d as usize))
+}
+
 fn direction(code: KeyCode) -> Option<Dir> {
     match code {
         KeyCode::Up => Some(Dir::Up),
@@ -94,6 +101,14 @@ mod tests {
 
     fn key(c: char, kind: KeyEventKind) -> KeyEvent {
         KeyEvent::new_with_kind(KeyCode::Char(c), KeyModifiers::NONE, kind)
+    }
+
+    #[test]
+    fn digits_work_in_every_layout() {
+        for (n, keys) in [(1, "1\""), (2, "2ә"), (3, "3іІ"), (6, "6,")] {
+            assert!(keys.chars().all(|c| digit(c) == Some(n)), "{keys}");
+        }
+        assert_eq!((digit('g'), digit('п')), (None, None));
     }
 
     #[test]
