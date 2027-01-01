@@ -115,8 +115,8 @@ impl Smooth {
 
     fn speed(&self, at: (i32, i32), map: &MapData) -> i32 {
         let Some(s) = self.snaps.back() else { return 0 };
-        if s.you.site.is_some() {
-            return 0; // во время стройки танк стоит
+        if s.you.site.is_some() || s.paused > 0 {
+            return 0; // во время стройки и на паузе танк стоит
         }
         let boosted = s.you.effects.iter().any(|(k, _)| *k == PickupKind::Speed);
         let carrying = s.flags.iter().any(|f| f.carrier == Some(self.me));
@@ -395,6 +395,7 @@ mod tests {
             let snap = Snapshot {
                 tick: self.tick,
                 phase: Phase::Playing,
+                paused: 0,
                 time_left: 9,
                 score: [0; 2],
                 alive: 2,

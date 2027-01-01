@@ -324,7 +324,7 @@ impl Session {
                 let (top, you) = self.hub.store.leaderboard(&self.peer.name);
                 self.peer.send(&ServerMsg::Leaderboard { top, you });
             }
-            ClientMsg::CreateRoom { name, mode, bots, map } => {
+            ClientMsg::CreateRoom { name, mode, bots, map, rules } => {
                 if !self.create.allow() {
                     return self.notice("Не так часто: подождите несколько секунд");
                 }
@@ -332,9 +332,10 @@ impl Session {
                 if name.is_empty() {
                     name = format!("Бой {}", self.peer.name);
                 }
-                let rated = !matches!(map, MapChoice::Custom(_));
+                let rules = rules.tidy();
+                let rated = !matches!(map, MapChoice::Custom(_)) && rules.rated(mode);
                 let room = self.hub.map_source(map, mode).and_then(|source| {
-                    self.hub.create_room(Setup { name, mode, bots, source, permanent: false, rated })
+                    self.hub.create_room(Setup { name, mode, bots, source, permanent: false, rated, rules })
                 });
                 match room {
                     Ok(room) => self.join(room).await,

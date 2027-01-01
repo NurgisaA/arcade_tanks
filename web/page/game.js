@@ -54,6 +54,12 @@ const core = {
     if (!this.x.frame(seconds())) return null;
     return this.queue.splice(0).pop().Frame;
   },
+  // Разбор своей карты: { Ok: карта } или { Err: причина }.
+  file(data) {
+    this.put(data);
+    this.x.file();
+    return this.queue.splice(0).pop().File;
+  },
   light(n) { return this.bytes(this.x.light(), n); },
   tile(x, y, side, time) {
     return new Uint8ClampedArray(this.bytes(this.x.tile(x, y, side, time), side * side * 4));
@@ -208,6 +214,7 @@ const handlers = {
     $('log').replaceChildren();
     $('b-call').hidden = !teamsIn(mode);
     $('calls-keys').hidden = !teamsIn(mode);
+    $('b-start').hidden = $('b-pause').hidden = true;
     document.body.classList.toggle('watching', match.watch);
     $('watch').hidden = !match.watch;
     show('battle');
@@ -215,6 +222,7 @@ const handlers = {
     if (!match.watch) core.x.input(9, false, seconds());
   },
   LeftRoom() { toLobby(); },
+  Lobby(m) { if (match) { match.lobby = m; match.hud = ''; } },
   Map(map) { if (match) { match.map = map; field.reset(map); } },
   Tiles(list) { if (match?.map) for (const [i, t] of list) field.setTile(i, t); },
   Roster(rows) {
@@ -281,6 +289,9 @@ function feed(e) {
     PointLost: () => [span(b.team === 'Red' ? 'Красные' : 'Синие', b.team), ' потеряли ', point(b.point)],
     Joined: () => [who(b), ' теперь в бою'],
     Left: () => [who(b), ' вышел'],
+    PauseVote: () => [who(b.by), b.on ? ' просит паузу' : ' просит продолжить', `: ${b.have} из ${b.need}`],
+    Paused: () => [who(b), ' ставит паузу'],
+    Resumed: () => [who(b), ' снимает паузу'],
     Lost: () => [who(b), ': нет связи'],
     Back: () => [who(b), ' снова в бою'],
   }[kind];
@@ -320,10 +331,11 @@ function drawRooms() {
     const b = el('button', { className: 'room', onclick: () => join(r.id) },
       pic, el('b', { textContent: title('modes', r.mode) }),
       span(`${r.name}, карта «${r.map}»`),
-      span(`Игроков ${r.humans} из ${r.max}${bots}${r.rated ? '' : ', без рейтинга'}`));
+      span(`Игроков ${r.humans} из ${r.max}${bots}${r.rated ? '' : ', без рейтинга'}`),
+      span(r.mode === 'Royale' ? '' : `${r.rules.minutes} мин${r.rules.goal ? `, до ${r.rules.goal}` : ''}${r.rules.manual ? ', ручной старт' : ''}`));
     b.dataset.room = r.id;
     return el('div', { className: 'room-wrap' }, b,
-      el('button', { className: 'watch', textContent: 'Смотреть бой', onclick: () => watch(r.id) }));
+      r.rules.watch ? el('button', { className: 'watch', textContent: 'Смотреть бой', onclick: () => watch(r.id) }) : '');
   }));
   if (focused) box.querySelector(`[data-room="${Number(focused)}"]`)?.focus();
   // Старые версии карт больше не понадобятся.
@@ -402,40 +414,154 @@ const closing = (text = 'Закрыть', className = 'main') =>
   el('button', { type: 'button', className, textContent: text, onclick: () => $('dialog').close() });
 const foot = (...kids) => el('div', { className: 'foot' }, ...kids);
 
+// Что выбрали в прошлый раз, то и предлагаем.
 function openCreate() {
+  const old = store.get('room', {});
   const pick = (list, value) => {
     const s = el('select', {}, ...list.map(([id, text]) => el('option', { value: id, textContent: text })));
-    s.value = value;
+    if (list.some(([id]) => id === value)) s.value = value;
     return s;
   };
   const label = (text, input) => el('label', {}, text, input);
-  const mode = pick(about.modes.map((m) => [m.id, m.title]), 'Teams');
-  const name = el('input', { maxLength: about.max_room, placeholder: `Бой ${app.name}` });
-  const count = el('input', { type: 'range', min: 0, max: about.max_fill, value: 8 });
-  const say = span('');
-  count.oninput = () => { say.textContent = count.value === '0' ? 'Без ботов' : `Дополнять ботами до ${count.value}`; };
-  count.oninput();
-  const skill = pick(about.skills.map((s) => [s.id, s.title]), 'Normal');
-  const map = el('select');
-  mode.onchange = () => {
-    const sizes = about.sizes.map((s) => [JSON.stringify({ Random: s.id }), `Случайная, ${s.title}`]);
-    const own = app.maps.filter((m) => mode.value !== 'Ctf' || m.flags)
-      .map((m) => [JSON.stringify({ Server: m.name }), `${m.name}, ${m.w}×${m.h}`]);
-    map.replaceChildren(...[...sizes, ...own].map(([id, text]) => el('option', { value: id, textContent: text })));
-    map.value = JSON.stringify({ Random: mode.value === 'Royale' ? 'Large' : 'Medium' });
+  const slider = (text, min, max, value) => {
+    const say = span('');
+    const input = el('input', { type: 'range', min, max, value });
+    input.oninput = () => { say.textContent = text(Number(input.value)); };
+    input.oninput();
+    return { box: el('label', {}, say, input), input, get value() { return Number(input.value); }, set value(v) { input.value = v; input.oninput(); } };
   };
-  mode.onchange();
-  const form = el('form', { onsubmit: (e) => {
+  const check = (text, checked) => {
+    const input = el('input', { type: 'checkbox', checked });
+    return { box: el('label', { className: 'check' }, input, text), input };
+  };
+  const named = (list) => list.map((x) => [x.id, x.title]);
+  const info = () => about.modes.find((m) => m.id === mode.value);
+
+  // Бой
+  const mode = pick(named(about.modes), old.mode ?? 'Teams');
+  const name = el('input', { maxLength: about.max_room, placeholder: `Бой ${app.name}` });
+  const map = el('select');
+  let file = null; // карта с компьютера игрока
+  const drawMaps = (want) => {
+    const sizes = about.sizes.map((s) => [JSON.stringify({ Random: s.id }), `Случайная, ${s.title}`]);
+    const fits = (flags) => mode.value !== 'Ctf' || flags;
+    const own = app.maps.filter((m) => fits(m.flags))
+      .map((m) => [JSON.stringify({ Server: m.name }), `${m.name}, ${m.w}×${m.h}`]);
+    if (file && fits(file.bases)) own.push(['file', `${file.name}, ${file.w}×${file.h} (из файла)`]);
+    const list = [...sizes, ...own];
+    map.replaceChildren(...list.map(([id, text]) => el('option', { value: id, textContent: text })));
+    const usual = JSON.stringify({ Random: mode.value === 'Royale' ? 'Large' : 'Medium' });
+    map.value = list.some(([id]) => id === want) ? want : usual;
+  };
+  const upload = el('input', { type: 'file', accept: '.txt,text/plain' });
+  upload.onchange = async () => {
+    const f = upload.files[0];
+    if (!f) return;
+    if (f.size > 100000) return toast('Это не похоже на карту: файл слишком большой');
+    const got = core.file(new Uint8Array(await f.arrayBuffer()));
+    if (got.Err) return toast(`Карта не подошла: ${got.Err}`);
+    file = got.Ok;
+    drawMaps('file');
+    toast(map.value === 'file' ? `Карта «${file.name}» загружена` : 'На этой карте нет баз, для захвата флага она не подойдёт');
+  };
+
+  // Боты: дополнять до числа или точный состав
+  const kind = pick([['Fill', 'Дополнять до нужного числа'], ['Exact', 'Точный состав'], ['None', 'Без ботов']], old.kind ?? 'Fill');
+  const count = slider((n) => `Дополнять ботами до ${n}`, 2, about.max_fill, old.count ?? 8);
+  const skill = pick(named(about.skills), old.skill ?? 'Normal');
+  const fill = el('div', { className: 'group' }, count.box, label('Сложность ботов', skill));
+  let crew = old.crew ?? [];
+  if (!crew.length) crew = ['Red', 'Red', 'Red', 'Blue', 'Blue', 'Blue'].map((team) => ({ team, skill: 'Normal', class: null }));
+  const crewBox = el('div', { className: 'group' });
+  const drawCrew = () => {
+    const teams = info().teams;
+    const line = (bot) => {
+      const level = pick(named(about.skills), bot.skill);
+      level.ariaLabel = 'Сложность бота';
+      level.onchange = () => { bot.skill = level.value; };
+      const cls = pick([['', 'любой танк'], ...named(about.classes)], bot.class ?? '');
+      cls.ariaLabel = 'Танк бота';
+      cls.onchange = () => { bot.class = cls.value || null; };
+      const drop = el('button', { type: 'button', textContent: '✕', onclick: () => { crew.splice(crew.indexOf(bot), 1); drawCrew(); } });
+      drop.ariaLabel = 'Убрать бота';
+      return el('div', { className: 'bot' }, level, cls, drop);
+    };
+    const column = (text, team) => {
+      const list = crew.filter((b) => !team || b.team === team);
+      const add = () => {
+        crew.push({ ...(list.at(-1) ?? { skill: 'Normal', class: null }), team: team ?? (crew.length % 2 ? 'Blue' : 'Red') });
+        drawCrew();
+      };
+      return el('div', { className: 'group' }, el('b', { className: team ?? '', textContent: `${text}: ${list.length}` }), ...list.map(line),
+        el('button', { type: 'button', textContent: '+ бот', disabled: crew.length >= about.max_fill, onclick: add }));
+    };
+    crewBox.replaceChildren(...(teams ? [column('Красные', 'Red'), column('Синие', 'Blue')] : [column('Боты', null)]));
+  };
+  kind.onchange = () => { fill.hidden = kind.value !== 'Fill'; crewBox.hidden = kind.value !== 'Exact'; };
+
+  // Условия
+  const usual = old.rules ?? info().rules;
+  const GOAL = { Ffa: 'подбить', Teams: 'подбить командой', Ctf: 'принести флагов', Control: 'набрать очков' };
+  const seats = slider((n) => `Мест для людей: ${n}`, 1, about.max_seats, usual.seats);
+  const warmup = slider((n) => `Разминка перед боем: ${n} с`, 5, 120, usual.warmup);
+  warmup.input.step = 5;
+  const minutes = slider((n) => `Длительность боя: ${n} мин`, 1, 60, usual.minutes);
+  const goal = el('input', { type: 'number', min: 1, max: 1000 });
+  const goalText = span('');
+  const goalBox = el('label', {}, goalText, goal);
+  const respawn = slider((n) => `Возвращение подбитого: через ${n} с`, 1, 30, usual.respawn);
+  const loot = pick(named(about.loot), usual.loot);
+  const manual = check('Начинаю бой сам: кнопкой или командой /start', usual.manual);
+  const pauses = check('Можно ставить паузу: кнопкой или командой /pause', usual.pauses);
+  const watching = check('Пускать наблюдателей', usual.watch);
+  const note = span('', 'dim');
+  const rules = () => ({
+    seats: seats.value, warmup: warmup.value, minutes: minutes.value, respawn: respawn.value, loot: loot.value,
+    goal: goal.value && mode.value !== 'Royale' ? Math.min(1000, Math.max(1, Math.round(Number(goal.value)))) : null,
+    manual: manual.input.checked, pauses: pauses.input.checked, watch: watching.input.checked,
+  });
+  const redraw = () => {
+    const royale = mode.value === 'Royale';
+    for (const box of [minutes.box, goalBox, respawn.box]) box.hidden = royale;
+    warmup.box.hidden = manual.input.checked;
+    goalText.textContent = `Для победы ${GOAL[mode.value] ?? ''}`;
+    goal.placeholder = info().goal ? `обычно ${info().goal}` : 'обычно зависит от числа точек';
+    const short = !royale && (goal.value || minutes.value < info().rules.minutes);
+    note.textContent = map.value === 'file' || short ? 'Бой со своей картой, своим счётом для победы или короче обычного не идёт в рейтинг.' : '';
+  };
+  mode.onchange = () => {
+    minutes.value = info().rules.minutes;
+    goal.value = '';
+    drawMaps(map.value);
+    drawCrew();
+    redraw();
+  };
+  drawMaps(old.map);
+  drawCrew();
+  kind.onchange();
+  goal.value = usual.goal ?? '';
+  redraw();
+
+  const section = (text, open, ...kids) =>
+    el('details', { open }, el('summary', { textContent: text }), el('div', { className: 'group' }, ...kids));
+  const form = el('form', { oninput: redraw, onsubmit: (e) => {
     e.preventDefault();
+    const chosen = { mode: mode.value, map: map.value, kind: kind.value, count: count.value, skill: skill.value, crew, rules: rules() };
+    store.set('room', { ...chosen, map: map.value === 'file' ? null : map.value });
+    const bots = { Exact: { Exact: crew }, None: { Exact: [] }, Fill: { Fill: { count: count.value, skill: skill.value } } }[kind.value];
     $('dialog').close();
     fullscreen();
+    net.watch = false;
     send({ CreateRoom: {
-      name: name.value, mode: mode.value, map: JSON.parse(map.value),
-      bots: { Fill: { count: Number(count.value), skill: skill.value } },
+      name: name.value, mode: mode.value, bots, rules: chosen.rules,
+      map: map.value === 'file' ? { Custom: file } : JSON.parse(map.value),
     } });
-  } }, el('h2', { textContent: 'Новый бой' }), label('Режим', mode), label('Карта', map),
-  el('label', {}, say, count), label('Сложность ботов', skill), label('Название', name),
-  foot(closing('Отмена', ''), el('button', { className: 'main', textContent: 'Создать и играть' })));
+  } }, el('h2', { textContent: 'Новый бой' }),
+  label('Режим', mode), label('Карта', map), label('Своя карта из файла', upload), label('Название', name),
+  section('Боты', true, label('Состав', kind), fill, crewBox),
+  section('Условия победы', true, goalBox, minutes.box, respawn.box, label('Бафы на карте', loot)),
+  section('Лобби', true, seats.box, manual.box, warmup.box, pauses.box, watching.box),
+  note, foot(closing('Отмена', ''), el('button', { className: 'main', textContent: 'Создать и играть' })));
   dialog('create', form);
 }
 
@@ -483,6 +609,7 @@ function openHelp() {
       ['Метка', 'зовёт свою команду, приедут и боты'], ['Класс', 'новый танк со следующего появления'], ['Счёт', 'таблица игроков'], ['Два пальца', 'масштаб']]
     : [['WASD, стрелки', 'ехать'], ['Пробел', 'огонь'], ['F', 'кирпичный блок перед танком'], ['G, затем 1–3', 'метка своей команде'],
       ['R, затем 1–6', 'реакция'], ['Q', 'сменить класс со следующего появления'], ['Enter, T', 'чат всем, чат команде'],
+      ['/start, /pause', 'в чате: начать бой, поставить или снять паузу'],
       ['Z, M', 'масштаб, мини-карта'], ['Tab', 'таблица игроков'], ['Esc', 'выйти из боя']];
   const legend = about.pickups.map((p) => {
     const c = el('canvas');
@@ -744,8 +871,9 @@ function setupTouch() {
     // Касание: ближайший танк становится целью камеры.
     const r = f.getBoundingClientRect();
     const w = match.watchCam;
-    const ux = w.x + (e.clientX - r.left - r.width / 2) / cssPerUnit();
-    const uy = w.y + (e.clientY - r.top - r.height / 2) / cssPerUnit();
+    const [vx, vy] = field.view;
+    const ux = vx + (e.clientX - r.left - r.width / 2) / cssPerUnit();
+    const uy = vy + (e.clientY - r.top - r.height / 2) / cssPerUnit();
     let best = null;
     for (const [id, [x, y]] of Object.entries(match.lastFrame.tanks)) {
       const d = Math.hypot(x + TILE / 2 - ux, y + TILE / 2 - uy);
@@ -770,7 +898,7 @@ const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 function hud(s) {
   const { you } = s;
   const cls = about.classes.find((c) => c.id === you.class);
-  const now = [s.phase, s.time_left, s.score, s.alive, { ...you, cam_x: 0, cam_y: 0, acc: 0 }, net.ping];
+  const now = [s.phase, s.time_left, s.paused, s.score, s.alive, { ...you, cam_x: 0, cam_y: 0, acc: 0 }, net.ping];
   const key = JSON.stringify(now);
   if (key === match.hud) return;
   match.hud = key;
@@ -792,10 +920,20 @@ function hud(s) {
     net.ping === null ? null : span(`${net.ping} мс`, 'ping dim'),
   ].filter(Boolean));
 
+  const { host, rules } = match.lobby ?? {};
+  const mine = host === app.name && !match.watch;
+  const goal = rules?.goal ?? about.modes.find((m) => m.id === match.mode).goal;
+  if (goal) $('top').append(span(`до ${goal}`, 'dim'));
+  $('b-start').hidden = !(mine && (s.phase === 'Waiting' || s.phase === 'Countdown' && s.time_left > 5));
+  $('b-pause').hidden = !(rules?.pauses && !match.watch && s.phase === 'Playing');
+  $('b-pause').textContent = s.paused ? 'Продолжить' : 'Пауза';
+
   let text = '';
   const win = s.phase.Finished;
   if (win) text = win === 'Draw' ? 'Ничья' : win.Team ? (win.Team === 'Red' ? 'Победили красные' : 'Победили синие') : `Победитель: ${win.Player}`;
-  else if (s.phase === 'Countdown') text = `Бой начнётся через ${s.time_left}`;
+  else if (s.paused) text = s.paused > 3 ? `Пауза\nЕщё до ${clock(s.paused)}` : `Продолжаем через ${s.paused}`;
+  else if (s.phase === 'Countdown') text = `Разминка\nБой начнётся через ${s.time_left}`;
+  else if (s.phase === 'Waiting') text = !rules?.manual ? 'Разминка\nЖдём второго участника' : mine ? 'Разминка\nНачните бой, когда все соберутся' : `Разминка\nБой начнёт ${host ?? 'создатель'}`;
   else if (match.watch) text = '';
   else if (!you.alive) text = you.respawn_s != null ? `Танк подбит\nНовый через ${you.respawn_s} с` : 'Вы выбыли. Следующий бой скоро';
   else if (s.flags.some((f) => f.carrier === app.id)) text = 'Флаг у вас! Везите его на свою базу';
@@ -813,7 +951,7 @@ function tick() {
   if (match.watch) watchCamera(frame, dt);
   for (const [id, c] of match.calls) if (now - c.at > 6) match.calls.delete(id);
   for (const [id, r] of match.reactions) if (now - r.at > 3) match.reactions.delete(id);
-  const state = { me: app.id, now, roster: match.roster, calls: match.calls, reactions: match.reactions, hp, watch: match.watch };
+  const state = { me: app.id, now, roster: match.roster, calls: match.calls, reactions: match.reactions, hp, watch: match.watch, free: match.watch && match.watchCam?.follow === null };
   field.draw(frame, state, dt);
   if (!$('minimap').hidden) field.minimap($('minimap'), frame, state);
   hud(frame.snap);
@@ -893,6 +1031,10 @@ async function main() {
     el('button', { textContent: c.title, onclick: () => send({ Call: c.id }) })));
   $('watch-follow').onclick = () => { const w = match.watchCam; if (w) w.follow = w.follow === null ? firstTank() : null; };
   $('watch-exit').onclick = askExit;
+  // Кнопки шлют те же команды, что и чат.
+  for (const [id, text] of [['b-start', '/start'], ['b-pause', '/pause']]) {
+    $(id).onclick = (e) => { e.currentTarget.blur(); send({ Chat: { team_only: false, text } }); };
+  }
   $('dialog').onclick = (e) => { if (e.target === $('dialog')) $('dialog').close(); };
   drawChoices();
   setupTouch();

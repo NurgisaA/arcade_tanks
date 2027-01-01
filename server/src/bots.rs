@@ -73,6 +73,16 @@ pub(super) const ROSTER: [(&str, Persona); MAX_FILL as usize] = [
     ("Заклёпка", Persona::Guardian),
     ("Кардан", Persona::Survivor),
     ("Бублик", Persona::Scavenger),
+    ("Ротор", Persona::Runner),
+    ("Домкрат", Persona::Guardian),
+    ("Кувалда", Persona::Brawler),
+    ("Сверло", Persona::Hunter),
+    ("Фитиль", Persona::Ambusher),
+    ("Муфта", Persona::Survivor),
+    ("Кремень", Persona::Brawler),
+    ("Тумблер", Persona::Scavenger),
+    ("Вентиль", Persona::Guardian),
+    ("Ртуть", Persona::Runner),
 ];
 
 struct Traits {

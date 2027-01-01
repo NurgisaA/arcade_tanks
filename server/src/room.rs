@@ -11,13 +11,17 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{interval, MissedTickBehavior};
 
-pub const MAX_HUMANS: usize = 16;
 /// Сколько тактов пустая комната живёт до удаления.
 const EMPTY_GRACE: u32 = 10 * TICK_RATE;
 /// Сколько тактов после обрыва связи место ждёт игрока.
 const HOLD: u32 = 60 * TICK_RATE;
 /// Наблюдатели видят бой с задержкой: живой игрок с вторым окном не узнает позиции в реальном времени.
 const WATCH_DELAY: usize = 10 * TICK_RATE as usize;
+
+/// Сколько пауз за раунд может взять одна сторона.
+const PAUSES: u8 = 2;
+/// Сколько тактов действует голос за паузу.
+const VOTE: u32 = 20 * TICK_RATE;
 
 pub enum Cmd {
     Join {
@@ -72,6 +76,16 @@ struct Room {
     game: Game,
     map: Arc<Mutex<Arc<MapData>>>,
     rated: bool,
+    rules: Rules,
+    /// В общих боях хозяина нет.
+    permanent: bool,
+    /// Кто начинает раунд; ушёл — право переходит следующему.
+    host: Option<u32>,
+    /// Голоса за паузу или за её снятие и сколько тактов они ещё действуют.
+    votes: BTreeMap<u32, u32>,
+    /// Чья сейчас пауза и сколько их взяли красные, синие и бой без команд.
+    paused_by: Team,
+    breaks: [u8; 3],
     /// Мест для людей.
     seats: usize,
     peers: BTreeMap<u32, Peer>,
@@ -100,10 +114,11 @@ pub struct Setup {
     pub permanent: bool,
     /// Бои на картах игроков не идут в рейтинг: на них легко подстроить победу.
     pub rated: bool,
+    pub rules: Rules,
 }
 
 pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
-    let Setup { name, mode, bots, source, permanent, rated } = setup;
+    let Setup { name, mode, bots, source, permanent, rated, rules } = setup;
     let (tx, mut rx) = mpsc::channel(1024);
     let seed = rand::random();
     let (game, skill) = match &bots {
@@ -112,8 +127,10 @@ pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
         }
         Bots::Exact(crew) => (Game::new(mode, 0, source, seed).with_crew(crew), None),
     };
+    let game = game.with_rules(rules.clone());
     // Заказанные боты места не уступают.
-    let seats = if skill.is_none() { MAX_HUMANS - game.bots() } else { MAX_HUMANS };
+    let taken = if skill.is_none() { game.bots() } else { 0 };
+    let seats = (rules.seats as usize).min(MAX_SEATS as usize - taken);
     let map = game.map.data();
     let info = Arc::new(Mutex::new(RoomInfo {
         id,
@@ -128,6 +145,7 @@ pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
         size: (map.w, map.h),
         map_version: 0,
         rated,
+        rules: rules.clone(),
     }));
     let map = Arc::new(Mutex::new(Arc::new(map)));
     let mut room = Room {
@@ -137,6 +155,12 @@ pub fn start(hub: Arc<Hub>, id: u32, setup: Setup) -> RoomHandle {
         name,
         game,
         rated,
+        rules,
+        permanent,
+        host: None,
+        votes: BTreeMap::new(),
+        paused_by: Team::Solo,
+        breaks: [0; 3],
         seats,
         peers: BTreeMap::new(),
         watchers: BTreeSet::new(),
@@ -196,6 +220,93 @@ impl Room {
         self.peers.len() - self.watchers.len()
     }
 
+    fn lobby(&self) -> ServerMsg {
+        let host = self.host.and_then(|id| self.peers.get(&id)).map(|p| p.name.clone());
+        ServerMsg::Lobby { host, rules: self.rules.clone() }
+    }
+
+    /// Хозяин ушёл — право начинать бой переходит тому, кто здесь дольше.
+    fn choose_host(&mut self) {
+        let here = |id: &u32| self.peers.contains_key(id) && !self.watchers.contains(id);
+        if self.permanent || self.host.as_ref().is_some_and(here) {
+            return;
+        }
+        self.host = self.peers.keys().copied().find(here);
+        if self.host.is_some() {
+            self.broadcast(&self.lobby());
+        }
+    }
+
+    fn notice(&self, id: u32, text: &str) {
+        if let Some(p) = self.peers.get(&id) {
+            p.send(&ServerMsg::Notice(text.into()));
+        }
+    }
+
+    /// Команды из чата; кнопки на странице шлют их же.
+    fn command(&mut self, id: u32, text: &str) {
+        if self.watchers.contains(&id) {
+            return self.notice(id, "Наблюдатель боем не управляет");
+        }
+        match text.to_lowercase().as_str() {
+            "/start" | "/старт" => self.start(id),
+            "/pause" | "/пауза" => self.pause(id),
+            _ => self.notice(id, "Есть команды /start и /pause"),
+        }
+    }
+
+    fn start(&mut self, id: u32) {
+        let why = if self.host.is_none() {
+            "Общий бой начинается сам"
+        } else if self.host != Some(id) {
+            "Бой начинает создатель комнаты"
+        } else if !self.game.is_warmup() {
+            "Бой уже идёт"
+        } else if !self.game.start() {
+            "Нужен хотя бы ещё один участник"
+        } else {
+            return;
+        };
+        self.notice(id, why);
+    }
+
+    /// Паузу берёт и снимает больше половины своей команды, а в режимах без
+    /// команд — больше половины всех.
+    fn pause(&mut self, id: u32) {
+        let (team, on) = (self.game.team(id), !self.game.is_paused());
+        let used = &mut self.breaks[team as usize];
+        let why = match on {
+            _ if !self.rules.pauses => "В этом бою пауз нет",
+            true if !self.game.is_playing() => "Пауза нужна, только когда идёт бой",
+            true if *used >= PAUSES => "За этот бой пауз больше нет",
+            false if team != self.paused_by => "Паузу снимает команда, которая её взяла",
+            _ => "",
+        };
+        if !why.is_empty() {
+            return self.notice(id, why);
+        }
+        self.votes.insert(id, VOTE);
+        let mates: Vec<u32> = (self.peers.keys().copied())
+            .filter(|p| !self.watchers.contains(p) && self.game.team(*p) == team)
+            .collect();
+        let have = mates.iter().filter(|p| self.votes.contains_key(p)).count();
+        let need = mates.len() / 2 + 1;
+        let by = self.game.name(id);
+        if have < need {
+            let vote = FeedEvent::PauseVote { by, on, have: have as u8, need: need as u8 };
+            return self.broadcast(&ServerMsg::Feed(vote));
+        }
+        self.votes.clear();
+        if on {
+            *used += 1;
+            self.paused_by = team;
+            self.game.pause();
+        } else {
+            self.game.resume_play();
+        }
+        self.tell(ServerMsg::Feed(if on { FeedEvent::Paused(by) } else { FeedEvent::Resumed(by) }));
+    }
+
     fn update_info(&self) {
         let mut i = self.info.lock().unwrap();
         i.humans = self.players() as u8;
@@ -232,11 +343,17 @@ impl Room {
                     FeedEvent::Joined(peer.name.clone())
                 };
                 self.broadcast(&ServerMsg::Feed(news));
-                self.peers.insert(peer.id, peer);
+                let id = peer.id;
+                self.peers.insert(id, peer);
+                self.choose_host();
+                self.peers[&id].send(&self.lobby());
                 self.update_info();
             }
             Cmd::Watch { peer, reply } => {
-                if reply.send(Ok(())).is_err() {
+                let open = self.rules.watch;
+                let answer =
+                    if open { Ok(()) } else { Err("Этот бой смотреть нельзя".into()) };
+                if reply.send(answer).is_err() || !open {
                     return;
                 }
                 peer.send(&ServerMsg::Joined {
@@ -246,6 +363,7 @@ impl Room {
                 });
                 peer.send(&ServerMsg::Map(self.game.map.data()));
                 peer.send(&ServerMsg::Roster(self.game.roster()));
+                peer.send(&self.lobby());
                 self.watchers.insert(peer.id);
                 self.peers.insert(peer.id, peer);
                 self.update_info();
@@ -259,6 +377,7 @@ impl Room {
                     self.acks.remove(&id);
                     self.game.leave(id);
                     self.broadcast(&ServerMsg::Feed(FeedEvent::Left(p.name)));
+                    self.choose_host();
                     self.update_info();
                 }
             }
@@ -272,6 +391,7 @@ impl Room {
                     self.game.hold(id);
                     self.held.insert(id, (p.name.clone(), HOLD));
                     self.broadcast(&ServerMsg::Feed(FeedEvent::Lost(p.name)));
+                    self.choose_host();
                     self.update_info();
                 }
             }
@@ -284,8 +404,9 @@ impl Room {
                 self.game.input(id, dir, fire);
                 self.acks.insert(id, (seq, 0));
             }
-            Cmd::Build(id) if !self.watchers.contains(&id) => self.game.build(id),
+            Cmd::Build(id) if !self.watchers.contains(&id) && !self.game.is_paused() => self.game.build(id),
             Cmd::Build(_) => {}
+            Cmd::Chat { id, text, .. } if text.starts_with('/') => self.command(id, &text),
             Cmd::Chat { id, team_only, text } => {
                 let Some(p) = self.peers.get(&id) else { return };
                 let team = self.game.team(id);
@@ -341,12 +462,17 @@ impl Room {
 
     fn tick(&mut self) {
         self.game.step();
+        self.votes.retain(|_, left| {
+            *left -= 1;
+            *left > 0
+        });
         for (_, ticks) in self.acks.values_mut() {
             *ticks = ticks.saturating_add(1);
         }
         let events = std::mem::take(&mut self.game.events);
         if events.iter().any(|e| matches!(e, Event::RoundStart)) {
             self.recorder = Some(Recorder::default());
+            self.breaks = [0; 3];
         }
         let ended = events.iter().any(|e| matches!(e, Event::RoundEnd { .. }));
         for e in events {

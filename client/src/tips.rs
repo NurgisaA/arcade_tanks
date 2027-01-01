@@ -244,6 +244,7 @@ mod tests {
             tick: 0,
             phase: Phase::Playing,
             time_left: 100,
+            paused: 0,
             score: [0; 2],
             alive: 2,
             you,

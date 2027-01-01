@@ -977,7 +977,7 @@ impl App {
                 let map = maps.swap_remove(c.map).choice;
                 let (name, mode) = (c.name.clone(), Mode::ALL[c.mode]);
                 let bots = crew::bots(&self.profile, c.own, c.fill);
-                let msg = ClientMsg::CreateRoom { name, mode, bots, map };
+                let msg = ClientMsg::CreateRoom { name, mode, bots, map, rules: Rules::usual(mode) };
                 self.send(msg);
             }
             (k @ (KeyCode::Left | KeyCode::Right), 1) => {

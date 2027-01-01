@@ -45,6 +45,16 @@ pub struct Core<H> {
     last: f64,
 }
 
+/// Сколько обычно нужно для победы; `None` — зависит от карты или не бывает.
+fn usual_goal(mode: Mode) -> Option<u16> {
+    match mode {
+        Mode::Ffa => Some(FFA_FRAGS),
+        Mode::Teams => Some(TEAM_FRAGS),
+        Mode::Ctf => Some(CTF_CAPTURES),
+        Mode::Control | Mode::Royale => None,
+    }
+}
+
 /// Подписи и числа, чтобы не повторять их в JS.
 fn about() -> Value {
     let class = |c: Class| {
@@ -56,8 +66,10 @@ fn about() -> Value {
         "version": VERSION,
         "tile": TILE,
         "point_radius": POINT_RADIUS,
-        "max_name": MAX_NAME, "max_chat": MAX_CHAT, "max_room": MAX_ROOM_NAME, "max_fill": MAX_FILL,
-        "modes": Mode::ALL.map(|m| json!({"id": m, "title": m.title(), "teams": m.has_teams()})),
+        "max_name": MAX_NAME, "max_chat": MAX_CHAT, "max_room": MAX_ROOM_NAME, "max_fill": MAX_FILL, "max_seats": MAX_SEATS,
+        "loot": Loot::ALL.map(|l| json!({"id": l, "title": l.title()})),
+        "modes": Mode::ALL.map(|m| json!({"id": m, "title": m.title(), "teams": m.has_teams(), "rules": Rules::usual(m),
+            "goal": usual_goal(m)})),
         "classes": Class::ALL.map(class),
         "pickups": PickupKind::ALL.map(|p| json!({"id": p, "title": p.title()})),
         "skills": Skill::ALL.map(|s| json!({"id": s, "title": s.title()})),
@@ -147,6 +159,12 @@ impl<H: Host> Core<H> {
             *version = VERSION;
         }
         self.send(&msg)
+    }
+
+    /// Карта из файла игрока: событие `File` с картой или с причиной отказа.
+    pub fn file(&mut self, text: &[u8]) {
+        let map = MapData::parse(&String::from_utf8_lossy(text), "Своя карта");
+        self.tell("File", json!(map));
     }
 
     /// Чего хочет игрок. Серверу уходит только то, что изменилось.

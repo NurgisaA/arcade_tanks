@@ -71,6 +71,8 @@ impl Server {
                 source: game::MapSource::Rotation(hub.maps.clone()),
                 permanent: true,
                 rated: true,
+                // Чужие люди не должны останавливать друг другу игру.
+                rules: protocol::Rules { pauses: false, ..protocol::Rules::usual(mode) },
             })
             .map_err(io::Error::other)?;
         }

@@ -895,6 +895,9 @@ fn feed_line(e: &FeedEvent, m: &Match, me: u32) -> Line<'static> {
             vec![point(p, Team::Solo), paint(whose, DIM)]
         }
         FeedEvent::Joined(n) => vec![paint("+ ", GREEN), who(n)],
+        FeedEvent::PauseVote { by, .. } => vec![who(by), paint(" просит паузу или её снять", DIM)],
+        FeedEvent::Paused(n) => vec![who(n), paint(": пауза", DIM)],
+        FeedEvent::Resumed(n) => vec![who(n), paint(": продолжаем", DIM)],
         FeedEvent::Lost(n) => vec![who(n), paint(" — нет связи", DIM)],
         FeedEvent::Back(n) => vec![who(n), paint(" снова в бою", GREEN)],
         FeedEvent::Left(n) => vec![paint("− ", RED), who(n)],

@@ -14,7 +14,7 @@ pub mod motion;
 pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 15;
+pub const VERSION: u16 = 16;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -30,7 +30,9 @@ pub const MAX_NAME: usize = 12;
 /// Имя вместе с припиской бота: «[BOT] » или «[AI] ».
 pub const MAX_TITLE: usize = MAX_NAME + 6;
 pub const MAX_ROOM_NAME: usize = 20;
-pub const MAX_FILL: u8 = 14;
+pub const MAX_FILL: u8 = 24;
+/// Больше танков в одном бою не бывает: на каждого сервер считает свой кадр.
+pub const MAX_SEATS: u8 = 32;
 /// Сколько игроков сервер перечисляет в списке подключённых.
 pub const MAX_ONLINE: usize = 50;
 
@@ -396,6 +398,82 @@ pub enum Bots {
     Exact(Vec<BotSpec>),
 }
 
+/// Сколько бафов появляется на карте.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Loot {
+    None,
+    Normal,
+    Plenty,
+}
+
+impl Loot {
+    pub const ALL: [Loot; 3] = [Loot::None, Loot::Normal, Loot::Plenty];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Loot::None => "нет",
+            Loot::Normal => "обычно",
+            Loot::Plenty => "много",
+        }
+    }
+}
+
+/// Условия боя, которые выбирает создатель комнаты.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Rules {
+    /// Мест для людей.
+    pub seats: u8,
+    /// Разминка перед каждым раундом, секунд.
+    pub warmup: u8,
+    /// Длительность раунда. В королевской битве не действует.
+    pub minutes: u8,
+    /// Сколько нужно для победы: подбитых, флагов или очков. `None` — как
+    /// обычно в этом режиме. В королевской битве не действует.
+    pub goal: Option<u16>,
+    /// Через сколько секунд подбитый возвращается.
+    pub respawn: u8,
+    pub loot: Loot,
+    /// Раунд начинает создатель комнаты, а не таймер.
+    pub manual: bool,
+    /// Можно ли ставить бой на паузу.
+    pub pauses: bool,
+    /// Пускать ли наблюдателей.
+    pub watch: bool,
+}
+
+impl Rules {
+    pub fn usual(mode: Mode) -> Self {
+        Self {
+            seats: 16,
+            warmup: 15,
+            minutes: if matches!(mode, Mode::Ctf | Mode::Control) { 8 } else { 5 },
+            goal: None,
+            respawn: 3,
+            loot: Loot::Normal,
+            manual: false,
+            pauses: true,
+            watch: true,
+        }
+    }
+
+    /// Числа от клиента приводим к допустимым.
+    pub fn tidy(self) -> Self {
+        Self {
+            seats: self.seats.clamp(1, MAX_SEATS),
+            warmup: self.warmup.clamp(3, 120),
+            minutes: self.minutes.clamp(1, 60),
+            goal: self.goal.map(|g| g.clamp(1, 1000)),
+            respawn: self.respawn.clamp(1, 30),
+            ..self
+        }
+    }
+
+    /// Короткий или лёгкий бой в рейтинг не идёт: победы было бы легко набрать.
+    pub fn rated(&self, mode: Mode) -> bool {
+        self.goal.is_none() && self.minutes >= Self::usual(mode).minutes
+    }
+}
+
 /// Метка для своей команды.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TeamCall {
@@ -441,6 +519,7 @@ pub enum ClientMsg {
         mode: Mode,
         bots: Bots,
         map: MapChoice,
+        rules: Rules,
     },
     ListMaps,
     Preview(MapRef),
@@ -490,6 +569,7 @@ pub struct RoomInfo {
     pub map_version: u32,
     /// Идут ли бои в таблицу лидеров (на картах игроков — нет).
     pub rated: bool,
+    pub rules: Rules,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -569,6 +649,10 @@ pub struct PointView {
 
 /// Радиус круга точки в пикселях (три с половиной клетки).
 pub const POINT_RADIUS: i32 = 17;
+
+pub const FFA_FRAGS: u16 = 15;
+pub const TEAM_FRAGS: u16 = 30;
+pub const CTF_CAPTURES: u16 = 3;
 
 /// Сколько очков нужно для победы при таком числе точек.
 pub fn control_goal(points: usize) -> u16 {
@@ -662,6 +746,8 @@ pub struct Snapshot {
     pub tick: u32,
     pub phase: Phase,
     pub time_left: u16,
+    /// Сколько секунд ещё стоит пауза; 0 — её нет.
+    pub paused: u8,
     pub score: [u16; 2],
     pub alive: u8,
     pub you: You,
@@ -773,6 +859,15 @@ pub enum FeedEvent {
     },
     Joined(String),
     Left(String),
+    /// Просит начать (`on`) или снять паузу: сколько голосов есть и сколько нужно.
+    PauseVote {
+        by: String,
+        on: bool,
+        have: u8,
+        need: u8,
+    },
+    Paused(String),
+    Resumed(String),
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -804,6 +899,11 @@ pub enum ServerMsg {
         mode: Mode,
     },
     LeftRoom,
+    /// Условия боя и кто может его начинать; в общих боях — никто.
+    Lobby {
+        host: Option<String>,
+        rules: Rules,
+    },
     Map(MapData),
     /// Изменения карты: индекс клетки и новое значение.
     Tiles(Vec<(u16, Tile)>),

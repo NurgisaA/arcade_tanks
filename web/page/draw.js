@@ -81,19 +81,40 @@ function tankSprite(cls, color, step) {
   return c;
 }
 
+// Камера мягко догоняет танк и смотрит по среднему направлению: при езде
+// лесенкой (WDWD) вид плывёт по диагонали, а не повторяет каждую ступеньку.
+export class Camera {
+  constructor() { this.at = null; }
+
+  // at — середина танка, way — куда он едет, ahead — насколько заглядывать.
+  follow(at, way, ahead, dt) {
+    // Появление на новом месте: не едем через всю карту.
+    if (!this.at || Math.hypot(at[0] - this.at[0], at[1] - this.at[1]) > 8 * TILE) {
+      [this.at, this.mid, this.way] = [[...at], [0, 0], [0, 0]];
+    }
+    const [near, turn] = [1 - Math.exp(-dt / 0.25), 1 - Math.exp(-dt / 0.8)];
+    for (const i of [0, 1]) {
+      this.at[i] += (at[i] - this.at[i]) * near;
+      this.mid[i] += (way[i] - this.mid[i]) * turn;
+      this.way[i] += (this.mid[i] - this.way[i]) * turn;
+    }
+    return [this.at[0] + this.way[0] * ahead, this.at[1] + this.way[1] * ahead];
+  }
+}
+
 export class Field {
   constructor(el, core) {
     this.el = el;
     this.g = el.getContext('2d', { alpha: false });
     this.core = core;
     this.zoom = 1;
-    this.look = [0, 0];
     this.reset(null);
   }
 
   reset(map) {
     this.map = map;
     this.side = 0;
+    this.camera = new Camera();
     this.sparks = [];
     this.shake = 0;
     this.trails = new Map();
@@ -188,21 +209,17 @@ export class Field {
     const beat = Math.floor(state.now * 7.5);
 
     // Камера чуть заглядывает вперёд.
-    // Заглядываем вперёд только когда направление держится: при частых разворотах
-    // вид не ездит туда-сюда. У наблюдателя камера ничего не догоняет.
-    if (frame.dir !== this.lookDir) { this.lookDir = frame.dir; this.lookSince = state.now; }
-    const steady = state.watch ? 0 : Math.min(1, (state.now - this.lookSince) / 0.35);
-    const ahead = Math.min(snap.you.view * 0.35, Math.min(el.width, el.height) / k * 0.22) * steady;
-    const [lx, ly] = STEP[frame.dir];
-    const turn = 1 - Math.exp(-dt / 0.2);
-    this.look[0] += (lx * ahead - this.look[0]) * turn;
-    this.look[1] += (ly * ahead - this.look[1]) * turn;
+    const ahead = Math.min(snap.you.view * 0.35, Math.min(el.width, el.height) / k * 0.22);
     const center = [frame.cam[0] + TILE / 2, frame.cam[1] + TILE / 2];
     this.effects(frame.fx, center);
+    // Свободную камеру наблюдатель ведёт сам, сглаживать нечего.
+    if (state.free) this.camera.at = null;
+    const view = state.free ? center : this.camera.follow(center, STEP[frame.dir], state.watch ? 0 : ahead, dt);
+    this.view = view;
     this.shake = Math.max(0, this.shake - dt * 3);
     const jolt = () => (Math.random() - 0.5) * this.shake * size * 0.18;
-    const ox = Math.round(el.width / 2 - (center[0] + this.look[0]) * k + jolt());
-    const oy = Math.round(el.height / 2 - (center[1] + this.look[1]) * k + jolt());
+    const ox = Math.round(el.width / 2 - view[0] * k + jolt());
+    const oy = Math.round(el.height / 2 - view[1] * k + jolt());
     const X = (x) => x * k + ox;
     const Y = (y) => y * k + oy;
 

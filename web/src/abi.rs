@@ -69,6 +69,11 @@ pub extern "C" fn command() -> bool {
     INPUT.with_borrow(|b| core(|c| c.command(b).is_ok()))
 }
 
+#[no_mangle]
+pub extern "C" fn file() {
+    INPUT.with_borrow(|b| core(|c| c.file(b)))
+}
+
 /// `dir`: 0–3 по порядку `Dir::ALL`, иначе — стоять.
 #[no_mangle]
 pub extern "C" fn input(dir: usize, fire: bool, now: f64) {

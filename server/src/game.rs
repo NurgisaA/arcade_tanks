@@ -38,7 +38,6 @@ mod terrain;
 const SEC: u32 = TICK_RATE;
 const BOT_ID: u32 = 1 << 31;
 
-const RESPAWN: u32 = 3 * SEC;
 const PROTECTION: u32 = 2 * SEC;
 const REVEAL: u32 = SEC;
 /// Короткий обрыв связи флага не лишает, более долгий — лишает.
@@ -46,14 +45,14 @@ const ABANDONED: u32 = 5 * SEC;
 /// Ближе этого расстояния танк в кустах всё-таки виден.
 const BUSH_SPOT: i32 = 9;
 const EFFECT: u32 = 10 * SEC;
-const COUNTDOWN: u32 = 5 * SEC;
+/// Отсчёт после команды «начать» и после паузы.
+const SOON: u32 = 5 * SEC;
+const RESUME: u32 = 3 * SEC;
+/// Дольше пауза не стоит, даже если про неё забыли.
+const PAUSE: u32 = 120 * SEC;
 const FINISHED: u32 = 10 * SEC;
 const FLAG_RETURN: u32 = 20 * SEC;
 const MAX_PICKUPS: usize = 8;
-
-const FFA_FRAGS: u16 = 15;
-const TEAM_FRAGS: u16 = 30;
-const CTF_CAPTURES: u16 = 3;
 
 const ZONE_DELAY: u32 = 20 * SEC;
 const ZONE_SHRINK: u32 = 150 * SEC;
@@ -291,6 +290,11 @@ pub struct Game {
     pub mode: Mode,
     pub map: Map,
     source: MapSource,
+    rules: Rules,
+    /// Создатель комнаты велел начинать.
+    go: bool,
+    /// Сколько тактов ещё стоит пауза.
+    paused: u32,
     fill: usize,
     skill: Skill,
     /// Боты заказаны поимённо: их число не меняется.
@@ -329,6 +333,9 @@ impl Game {
             mode,
             map: Map::empty(16, 12),
             source,
+            rules: Rules::usual(mode),
+            go: false,
+            paused: 0,
             fill: fill.min(MAX_FILL) as usize,
             skill: Skill::Normal,
             crew: false,
@@ -358,6 +365,39 @@ impl Game {
         g.new_map();
         g.balance_bots();
         g
+    }
+
+    pub fn with_rules(mut self, rules: Rules) -> Self {
+        self.rules = rules;
+        self
+    }
+
+    /// Начать раунд по команде. `false` — ещё не с кем.
+    pub fn start(&mut self) -> bool {
+        let enough = self.tanks.len() >= 2;
+        match self.phase {
+            Phase::Waiting => self.go = enough,
+            Phase::Countdown => self.timer = self.timer.min(SOON),
+            _ => {}
+        }
+        enough
+    }
+
+    pub fn is_warmup(&self) -> bool {
+        matches!(self.phase, Phase::Waiting | Phase::Countdown)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused > 0
+    }
+
+    pub fn pause(&mut self) {
+        self.paused = PAUSE;
+    }
+
+    /// Продолжаем не сразу: надо успеть взяться за управление.
+    pub fn resume_play(&mut self) {
+        self.paused = self.paused.min(RESUME);
     }
 
     /// Ровно эти боты вместо обычных.
@@ -702,21 +742,25 @@ impl Game {
 
     fn round_ticks(&self) -> u32 {
         match self.mode {
-            Mode::Ffa | Mode::Teams => 5 * 60 * SEC,
-            Mode::Ctf | Mode::Control => 8 * 60 * SEC,
             Mode::Royale => ZONE_DELAY + ZONE_SHRINK,
+            _ => self.rules.minutes as u32 * 60 * SEC,
         }
     }
 
     pub fn step(&mut self) {
         self.tick = self.tick.wrapping_add(1);
         self.fx.clear();
+        if self.paused > 0 {
+            self.paused -= 1;
+            return;
+        }
         self.timer = self.timer.saturating_sub(1);
         let enough = self.tanks.len() >= 2;
         match self.phase {
-            Phase::Waiting if enough => {
+            Phase::Waiting if enough && (self.go || !self.rules.manual) => {
                 self.phase = Phase::Countdown;
-                self.timer = COUNTDOWN;
+                self.timer = if self.go { SOON } else { self.rules.warmup as u32 * SEC };
+                self.go = false;
             }
             Phase::Countdown if !enough => self.phase = Phase::Waiting,
             Phase::Countdown if self.timer == 0 => {
@@ -756,25 +800,31 @@ impl Game {
         }
     }
 
+    /// Сколько нужно для победы.
+    fn goal(&self) -> u16 {
+        self.rules.goal.unwrap_or_else(|| match self.mode {
+            Mode::Ffa => FFA_FRAGS,
+            Mode::Ctf => CTF_CAPTURES,
+            Mode::Control => control_goal(self.points.len()),
+            _ => TEAM_FRAGS,
+        })
+    }
+
     fn check_win(&mut self) {
         let time_up = self.timer == 0;
+        let goal = self.goal();
         let leaders = |key: &dyn Fn(&Tank) -> u16| -> Vec<u32> {
             let best = self.tanks.iter().map(key).max().unwrap_or(0);
             self.tanks.iter().filter(|t| best > 0 && key(t) == best).map(|t| t.id).collect()
         };
         let winners: Vec<u32> = match self.mode {
             Mode::Ffa => {
-                if !time_up && !self.tanks.iter().any(|t| t.kills >= FFA_FRAGS) {
+                if !time_up && !self.tanks.iter().any(|t| t.kills >= goal) {
                     return;
                 }
                 leaders(&|t| t.kills)
             }
             Mode::Teams | Mode::Ctf | Mode::Control => {
-                let goal = match self.mode {
-                    Mode::Ctf => CTF_CAPTURES,
-                    Mode::Control => control_goal(self.points.len()),
-                    _ => TEAM_FRAGS,
-                };
                 if !time_up && self.score.iter().all(|s| *s < goal) {
                     return;
                 }
@@ -922,6 +972,7 @@ impl Game {
         t.hp -= lost as u8;
         t.tally.taken += lost;
         let survived = t.hp > 0;
+        let respawn = self.rules.respawn as u32 * SEC;
         if let Some(k) = from.and_then(|id| self.index_of(id)) {
             self.tanks[k].tally.dealt += lost;
         }
@@ -931,7 +982,7 @@ impl Game {
         let t = &mut self.tanks[i];
         t.alive = false;
         t.watching = from;
-        t.respawn = if self.mode == Mode::Royale && self.phase == Phase::Playing { 0 } else { RESPAWN };
+        t.respawn = if self.mode == Mode::Royale && self.phase == Phase::Playing { 0 } else { respawn };
         let (victim, (cx, cy)) = (t.id, t.center());
         self.add_fx(FxKind::Explosion, cx, cy);
         self.drop_flag(victim);
@@ -1032,6 +1083,11 @@ impl Game {
         let base = if self.mode == Mode::Royale { 3 * SEC } else { 6 * SEC };
         let every = (base * 768 / area).max(SEC / 2);
         let limit = MAX_PICKUPS * area as usize / 768;
+        let (every, limit) = match self.rules.loot {
+            Loot::None => return,
+            Loot::Normal => (every, limit),
+            Loot::Plenty => ((every / 3).max(1), limit * 2),
+        };
         if self.tick.is_multiple_of(every) && self.pickups.len() < limit {
             let (tx, ty) = (self.rng.gen_range(0..self.map.w), self.rng.gen_range(0..self.map.h));
             let (x, y) = (tx * TILE + TILE / 2, ty * TILE + TILE / 2);
@@ -1234,6 +1290,7 @@ impl Game {
             tick: self.tick,
             phase: self.phase.clone(),
             time_left: self.timer.div_ceil(SEC) as u16,
+            paused: secs(self.paused),
             score: self.score,
             alive: self.tanks.iter().filter(|t| t.alive).count() as u8,
             you: You {

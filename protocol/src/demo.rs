@@ -201,6 +201,7 @@ mod tests {
         Snapshot {
             tick,
             phase: Phase::Playing,
+            paused: 0,
             time_left: 9,
             score: [1, 2],
             alive: 2,

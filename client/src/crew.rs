@@ -193,7 +193,11 @@ mod tests {
         assert_eq!(summary(&crew, Mode::Ffa), "ботов 4");
         (0..30).for_each(|_| press(&mut crew, Mode::Ffa, &[Char('+')]));
         assert_eq!(crew.len(), MAX_FILL as usize);
-        assert_eq!(crew.iter().filter(|b| b.team == Team::Red).count(), 7, "команды равны");
+        assert_eq!(
+            crew.iter().filter(|b| b.team == Team::Red).count(),
+            MAX_FILL as usize / 2,
+            "команды равны"
+        );
         assert!(!e.key(&mut crew, Mode::Ffa, Esc));
     }
 }

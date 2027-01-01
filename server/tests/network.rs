@@ -250,6 +250,7 @@ fn custom_maps_are_checked_and_played() {
         mode,
         bots: Bots::Fill { count: 0, skill: Skill::Hard },
         map,
+        rules: Rules::usual(mode),
     };
     let bad = [
         create(Mode::Ffa, MapChoice::Custom(MapData { w: 60000, ..good.clone() })),
@@ -318,8 +319,72 @@ fn largest_map_fits_the_frame() {
         mode: Mode::Ctf,
         bots: Bots::Fill { count: 9, skill: Skill::Normal },
         map: MapChoice::Custom(map),
+        rules: Rules::usual(Mode::Ctf),
     };
     assert!(encode(&msg).unwrap().len() - 2 <= MAX_CLIENT_FRAME);
+}
+
+/// Бой начинает хозяин комнаты, а паузу в команде решает большинство.
+#[test]
+fn host_starts_and_team_votes_for_a_pause() {
+    let addr = start("host");
+    let (mut a, mut b) = (Client::login(addr, "host"), Client::login(addr, "guest"));
+    let notice = |m: ServerMsg| match m {
+        ServerMsg::Notice(n) => Some(n),
+        _ => None,
+    };
+    let say = |p: &mut Client, text: &str| {
+        p.send(ClientMsg::Chat { team_only: false, text: text.into() });
+    };
+    a.send(ClientMsg::SetTeam(Team::Red));
+    b.send(ClientMsg::SetTeam(Team::Red));
+    let crew = vec![BotSpec { team: Team::Blue, ..BotSpec::default() }];
+    a.send(ClientMsg::CreateRoom {
+        name: "Свой".into(),
+        mode: Mode::Teams,
+        bots: Bots::Exact(crew),
+        map: MapChoice::Random(Size::Small),
+        rules: Rules { manual: true, seats: 200, ..Rules::usual(Mode::Teams) },
+    });
+    let room = a.until(|m| match m {
+        ServerMsg::Joined { room, .. } => Some(room),
+        _ => None,
+    });
+    let (host, rules) = a.until(|m| match m {
+        ServerMsg::Lobby { host: Some(h), rules } => Some((h, rules)),
+        _ => None,
+    });
+    assert_eq!((host.as_str(), rules.seats), ("host", MAX_SEATS));
+    b.send(ClientMsg::JoinRoom(room));
+    b.until(|m| matches!(m, ServerMsg::Lobby { .. }).then_some(()));
+    say(&mut b, "/start");
+    assert!(b.until(notice).contains("создатель"));
+    let phase =
+        |m: &ServerMsg, want: Phase| matches!(m, ServerMsg::Snapshot { snap, .. } if snap.phase == want);
+    a.until(|m| phase(&m, Phase::Waiting).then_some(()));
+    say(&mut a, "/start");
+    a.until(|m| phase(&m, Phase::Playing).then_some(()));
+    // Из двоих нужны оба.
+    say(&mut a, "/pause");
+    let votes = b.until(|m| match m {
+        ServerMsg::Feed(FeedEvent::PauseVote { have, need, .. }) => Some((have, need)),
+        _ => None,
+    });
+    assert_eq!(votes, (1, 2));
+    say(&mut b, "/pause");
+    let paused = |m: ServerMsg| match m {
+        ServerMsg::Snapshot { snap, .. } if snap.paused > 0 => Some(snap.time_left),
+        _ => None,
+    };
+    let left = a.until(paused);
+    for _ in 0..40 {
+        assert_eq!(a.until(paused), left, "на паузе время стоит");
+    }
+    // Хозяин ушёл — начинать теперь может второй.
+    a.send(ClientMsg::LeaveRoom);
+    b.until(|m| matches!(m, ServerMsg::Lobby { host: Some(h), .. } if h == "guest").then_some(()));
+    say(&mut b, "/pause");
+    b.until(|m| matches!(m, ServerMsg::Snapshot { snap, .. } if snap.paused == 0).then_some(()));
 }
 
 /// Блок ставит сервер и рассылает всем; сколько ни проси, быстрее не выйдет.
@@ -343,6 +408,7 @@ fn blocks_are_built_by_the_server() {
         mode: Mode::Ffa,
         bots: Bots::Fill { count: 0, skill: Skill::Normal },
         map: MapChoice::Custom(map),
+        rules: Rules { warmup: 5, ..Rules::usual(Mode::Ffa) },
     });
     a.until(|m| matches!(m, ServerMsg::Map(_)).then_some(()));
     let room = {
@@ -549,7 +615,13 @@ fn a_room_gets_exactly_the_ordered_bots() {
         bot(Team::Blue, Skill::Neuro, Some(Class::Medium)),
     ];
     let map = MapChoice::Random(Size::Small);
-    a.send(ClientMsg::CreateRoom { name: "x".into(), mode: Mode::Ctf, bots: Bots::Exact(crew), map });
+    a.send(ClientMsg::CreateRoom {
+        name: "x".into(),
+        mode: Mode::Ctf,
+        bots: Bots::Exact(crew),
+        map,
+        rules: Rules::usual(Mode::Ctf),
+    });
     let list = a.until(|m| match m {
         ServerMsg::Roster(r) if r.iter().any(|e| !e.bot) => Some(r.clone()),
         _ => None,

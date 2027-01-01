@@ -167,3 +167,13 @@ dialog .scroll { overflow-x: auto; }
 .legend canvas { width: 1.6rem; height: 1.6rem; background: #0c0d13; padding: .15rem; }
 #toast { position: fixed; z-index: 20; left: 50%; bottom: 18%; transform: translateX(-50%); background: #2c2a2c; border: 1px solid var(--glow); border-radius: 4px; padding: .5rem 1rem; max-width: 90%; pointer-events: none; }
 #toast:empty { display: none; }
+
+/* окно нового боя */
+dialog .group { display: grid; gap: .8rem; }
+dialog [hidden] { display: none; }
+dialog details { border-top: 1px solid #2c303c; padding: .7rem 0; }
+dialog summary { cursor: pointer; font-weight: 600; margin-bottom: .6rem; }
+dialog label.check { display: flex; align-items: center; gap: .6rem; }
+dialog label.check input { width: 1.2rem; height: 1.2rem; flex: none; }
+dialog .bot { display: grid; grid-template-columns: 1fr 1fr auto; gap: .4rem; }
+#b-start, #b-pause { pointer-events: auto; }

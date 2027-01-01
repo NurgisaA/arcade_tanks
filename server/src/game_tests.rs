@@ -85,7 +85,7 @@ fn hits_kill_and_score() {
     assert_eq!((tank(&g, 1).kills, tank(&g, 2).deaths), (1, 1));
     assert!(matches!(g.events[..], [Event::Kill { killer: Some(1), victim: 2 }]));
     g.input(1, None, false);
-    for _ in 0..RESPAWN {
+    for _ in 0..3 * SEC {
         g.step();
     }
     assert!(tank(&g, 2).alive);
@@ -410,6 +410,30 @@ fn nobody_spawns_in_a_sealed_pocket() {
         g.spawn(0);
         assert!(tank(&g, 1).alive && tank(&g, 1).x < 15 * TILE);
     }
+}
+
+#[test]
+fn rules_set_the_goal_the_time_and_the_loot() {
+    let game = |rules: Rules| {
+        let mut g = Game::new(Mode::Ffa, 4, MapSource::Random(Size::Small), 5).with_rules(rules);
+        g.start();
+        steps(&mut g, 2 + SOON);
+        assert!(g.is_playing());
+        g
+    };
+    let usual = Rules::usual(Mode::Ffa);
+    let mut g = game(Rules { goal: Some(1), loot: Loot::None, ..usual.clone() });
+    while g.is_playing() {
+        g.step();
+        assert!(g.pickups.is_empty());
+        assert!(g.elapsed < 5 * 60 * SEC);
+    }
+    assert!(g.tanks.iter().any(|t| t.kills == 1));
+    let mut g = game(Rules { minutes: 1, goal: Some(1000), ..usual });
+    steps(&mut g, 60 * SEC + 1);
+    assert!(!g.is_playing());
+    // Дальше минуты никто не ушёл, и рейтинга за такой бой нет.
+    assert!(!Rules { minutes: 1, ..Rules::usual(Mode::Ffa) }.rated(Mode::Ffa));
 }
 
 /// Карты из папки играбельны во всех подходящих режимах.
@@ -1114,10 +1138,10 @@ fn losing_connection_is_no_escape() {
     assert!(!tank(&g, 1).alive);
     assert_eq!((tank(&g, 2).kills, tank(&g, 1).deaths), (1, 1));
     // Без хозяина не возрождается: иначе это бесплатные убийства.
-    steps(&mut g, 3 * RESPAWN);
+    steps(&mut g, 9 * SEC);
     assert!(!tank(&g, 1).alive);
     g.resume(1, 5);
-    steps(&mut g, RESPAWN);
+    steps(&mut g, 3 * SEC);
     assert!(tank(&g, 5).alive);
 }
 
@@ -1965,6 +1989,86 @@ fn pickups_measure() {
                 sum[0] as f64 / sum[3].max(1) as f64,
                 100.0 * sum[2] as f64 / sum[1].max(1) as f64
             );
+        }
+    }
+}
+
+/// Баланс танков: cargo test --release guns_measure -- --ignored --nocapture
+#[test]
+#[ignore = "замер, а не проверка"]
+fn guns_measure() {
+    let maps = protocol::load_dir(std::path::Path::new("../maps")).0;
+    let small: Vec<_> = maps.into_iter().filter(|m| m.w <= 64).collect();
+    let empty = Map::empty(32, 24).data();
+    // Убийства по классам за `games` боёв; места классов по кругу меняются.
+    let play = |skill: Skill, ground: usize, classes: &[Class], games: u64| {
+        let one = |seed: u64| {
+            let source = match ground {
+                0 => MapSource::Fixed(empty.clone()),
+                1 if classes.len() > 2 => MapSource::Random(Size::Medium),
+                1 => MapSource::Random(Size::Small),
+                _ => MapSource::Fixed(small[seed as usize % small.len()].clone()),
+            };
+            let n = classes.len();
+            let crew: Vec<_> = (0..n)
+                .map(|i| BotSpec { team: Team::Solo, skill, class: Some(classes[(i + seed as usize) % n]) })
+                .collect();
+            let mut g = Game::new(Mode::Ffa, 0, source, 7000 + seed).with_crew(&crew);
+            for t in &mut g.tanks {
+                t.bot.as_mut().unwrap().persona = Persona::Neutral;
+            }
+            let mut out = [[0u32; 4]; 3];
+            for _ in 0..4 * 60 * SEC {
+                g.step();
+                for e in std::mem::take(&mut g.events) {
+                    if let Event::Kill { killer, victim } = e {
+                        if let Some(k) = killer {
+                            out[g.get(k).unwrap().class as usize][0] += 1;
+                        }
+                        out[g.get(victim).unwrap().class as usize][1] += 1;
+                    }
+                }
+            }
+            for t in &g.tanks {
+                out[t.class as usize][2] += t.tally.shots as u32;
+                out[t.class as usize][3] += t.tally.hits as u32;
+            }
+            out
+        };
+        let one = &one;
+        let all: Vec<_> = std::thread::scope(|s| {
+            let jobs: Vec<_> =
+                (0..6).map(|k| s.spawn(move || (k..games).step_by(6).map(one).collect::<Vec<_>>())).collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        });
+        all.iter().fold([[0u32; 4]; 3], |mut s, a| {
+            (0..3).for_each(|c| (0..4).for_each(|k| s[c][k] += a[c][k]));
+            s
+        })
+    };
+    for skill in [Skill::Neuro, Skill::Hard] {
+        for (ground, name) in ["пустая", "случайная", "готовые"].into_iter().enumerate()
+        {
+            let s = play(skill, ground, &Class::ALL.repeat(3), 90);
+            for c in Class::ALL {
+                let [k, d, shots, hits] = s[c as usize];
+                let ratio = k as f64 / d.max(1) as f64;
+                let aim = 100.0 * hits as f64 / shots.max(1) as f64;
+                println!(
+                    "{skill:?} {name} общий бой {}: {k}/{d} = {ratio:.2}, попаданий {aim:.0}%",
+                    c.title()
+                );
+            }
+            for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+                let s = play(skill, ground, &[Class::ALL[a], Class::ALL[b]], 180);
+                let (x, y) = (s[a][0], s[b][0]);
+                let share = 100.0 * x as f64 / (x + y).max(1) as f64;
+                println!(
+                    "{skill:?} {name} дуэль {} — {}: {x}:{y} = {share:.0}%",
+                    Class::ALL[a].title(),
+                    Class::ALL[b].title()
+                );
+            }
         }
     }
 }
