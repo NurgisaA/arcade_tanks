@@ -114,28 +114,41 @@ pub fn speed(class: Class, boosted: bool, carrying: bool, under: Tile) -> i32 {
 
 /// Тактов на поворот на четверть круга; разворот вдвое дольше.
 pub const QUARTER: u8 = 4;
+/// Тактов на полный круг, они же — деления угла.
+pub const ROUND: u8 = 4 * QUARTER;
+const CLOCKWISE: [Dir; 4] = [Dir::Up, Dir::Right, Dir::Down, Dir::Left];
+
+fn angle(d: Dir) -> u8 {
+    CLOCKWISE.iter().position(|c| *c == d).unwrap_or(0) as u8 * QUARTER
+}
+
+/// Сколько тактов осталось крутиться.
+pub fn left((goal, now): (Dir, u8)) -> u8 {
+    let right = (angle(goal) + ROUND - now % ROUND) % ROUND;
+    right.min(ROUND - right)
+}
 
 /// Куда танк едет в этот такт, если игрок хочет в сторону `want`. `slow` —
-/// поворот занимает время: пока он идёт, танк стоит и смотрит по-старому.
-/// Начатый поворот доводится до конца, даже если кнопку отпустили.
+/// поворот занимает время, и, пока он идёт, танк стоит. Передумал — крутится
+/// обратно с того же угла; отпустил кнопку — доворачивает до конца.
 pub fn steer(dir: &mut Dir, pivot: &mut Pivot, want: Option<Dir>, slow: bool) -> Option<Dir> {
     if !slow {
         (*dir, *pivot) = (want.unwrap_or(*dir), None);
         return want;
     }
-    match want {
-        Some(d) if d == *dir => *pivot = None,
-        Some(d) if pivot.is_none_or(|p| p.0 != d) => {
-            let back = d.delta().0 + dir.delta().0 == 0 && d.delta().1 + dir.delta().1 == 0;
-            *pivot = Some((d, if back { 2 * QUARTER } else { QUARTER }));
-        }
-        _ => {}
+    let goal = want.or(pivot.map(|p| p.0))?;
+    let now = pivot.map_or(angle(*dir), |p| p.1 % ROUND);
+    if now == angle(goal) {
+        (*dir, *pivot) = (goal, None);
+        return want;
     }
-    let Some((d, left)) = *pivot else { return want };
-    *pivot = (left > 1).then(|| (d, left - 1));
-    if pivot.is_none() {
-        *dir = d;
+    let right = (angle(goal) + ROUND - now) % ROUND <= ROUND / 2;
+    let now = (now + if right { 1 } else { ROUND - 1 }) % ROUND;
+    if now.is_multiple_of(QUARTER) {
+        // Прошёл через ровный угол: смотрит и стреляет уже туда.
+        *dir = CLOCKWISE[(now / QUARTER) as usize];
     }
+    *pivot = (now != angle(goal)).then_some((goal, now));
     None
 }
 

@@ -14,7 +14,7 @@ pub mod motion;
 pub mod sight;
 pub use mapfile::*;
 
-pub const VERSION: u16 = 19;
+pub const VERSION: u16 = 20;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const TICK_RATE: u32 = 30;
 
@@ -469,7 +469,8 @@ impl Loot {
     }
 }
 
-/// Начатый поворот: куда и сколько тактов осталось.
+/// Начатый поворот: куда и под каким углом танк сейчас, в долях `motion::ROUND`
+/// по часовой стрелке от «вверх».
 pub type Pivot = Option<(Dir, u8)>;
 
 /// Чьими глазами смотрит игрок в командных режимах.
@@ -521,7 +522,7 @@ impl Rules {
             pauses: true,
             watch: true,
             vision: None,
-            slow_turn: false,
+            slow_turn: true,
         }
     }
 
@@ -668,7 +669,7 @@ pub struct TankView {
     pub up: bool,
     pub team: Team,
     pub class: Class,
-    /// Поворачивается: куда и сколько тактов ещё.
+    /// Поворачивается: куда и на каком он угле.
     pub pivot: Pivot,
     /// Под невидимостью (приходит только своим и тем, кто его раскрыл).
     pub ghost: bool,

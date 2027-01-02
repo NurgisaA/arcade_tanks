@@ -133,6 +133,8 @@ struct Tally {
     taken: u16,
     picked: u16,
     returned: u16,
+    /// Тактов простоял, поворачиваясь.
+    spun: u16,
     shots: u16,
     hits: u16,
     built: u16,
@@ -964,7 +966,9 @@ impl Game {
 
         let turn = t.turn.take();
         let want = t.want.or(turn);
-        if let Some(d) = motion::steer(&mut t.dir, &mut t.pivot, want, self.rules.slow_turn) {
+        let go = motion::steer(&mut t.dir, &mut t.pivot, want, self.rules.slow_turn);
+        t.tally.spun = t.tally.spun.saturating_add(t.pivot.is_some() as u16);
+        if let Some(d) = go {
             t.acc += motion::speed(t.class, t.has(PickupKind::Speed), carrying, self.map.under((t.x, t.y)));
             while self.tanks[i].acc >= motion::SUBPIXEL {
                 self.tanks[i].acc -= motion::SUBPIXEL;

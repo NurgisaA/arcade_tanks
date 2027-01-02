@@ -118,6 +118,11 @@ fn far(a: (i32, i32), b: (i32, i32)) -> i32 {
     (a.0 - b.0).abs() + (a.1 - b.1).abs()
 }
 
+/// Сколько ещё крутиться: 0 — уже едет, 1 — полный разворот.
+fn turning(t: &Tank) -> f32 {
+    t.pivot.map_or(0.0, |p| motion::left(p) as f32 / (motion::ROUND / 2) as f32)
+}
+
 /// Входов под класс три, а классов четыре: механик — это «ни один из трёх».
 /// Так прежние веса остаются годными.
 fn known(class: Class) -> Option<usize> {
@@ -139,7 +144,10 @@ impl Game {
             (mind.grid, mind.facts) = (grid, facts);
             self.tanks[i].kit.asked = mind.act.build;
         }
-        (mind.act.dir(), mind.act.fire)
+        // Начатый поворот доводим до конца: решения чаще, чем четверть круга, и,
+        // передумывая, танк крутился бы на месте.
+        let turning = self.tanks[i].pivot.map(|p| p.0);
+        (turning.or(mind.act.dir()), mind.act.fire)
     }
 
     /// Что сейчас знает танк `i`. `goal` — куда ехать, если дел нет (при
@@ -302,6 +310,9 @@ impl Game {
             w.put(me.gun.left as f32 / 6.0);
             w.flag(mind.order.is_some());
             w.one(3, mind.call.map(|c| c as usize));
+            w.flag(self.rules.slow_turn);
+            w.one(4, me.pivot.map(|p| p.0 as usize));
+            w.put(turning(me));
         });
         let shot = |t: &Tank| self.line_of_fire(me, t);
         w.section(4 * 27, |w| {
@@ -323,6 +334,7 @@ impl Game {
                     w.flag(line.is_some_and(|l| l.0 == me.dir && l.1 <= stats.range + 2));
                     // Стоит ли он на линии огня по нам.
                     w.flag(self.line_of_fire(t, me).is_some_and(|l| l.0 == t.dir));
+                    w.put(turning(t));
                 });
             }
         });

@@ -16,14 +16,14 @@ DEV = "cuda" if torch.cuda.is_available() else "cpu"
 G = {n: k for k, n in enumerate(GAINS)}
 
 # Награды. Главное — исход; мелочи только подсказывают дорогу к нему.
-BASE = dict(kill=1.0, death=-1.0, dealt=0.15, taken=-0.12, pickup=0.05, shot=-0.01)
+BASE = dict(kill=1.0, death=-1.0, dealt=0.15, taken=-0.12, pickup=0.05, shot=-0.01, spin=-0.003)
 REWARDS = {
     "duel": BASE,
     "team": dict(BASE, approach=0.02, answer=0.5, heal=0.12, score=0.3, lost=-0.3, win=1.0, loss=-1.0),
     # За убийства — мало: иначе сеть охотится и забывает о флаге.
     "ctf": dict(BASE, kill=0.2, death=-0.4, dealt=0.05, taken=-0.05, capture=6.0, score=3.0, lost=-3.0, flag=1.5,
                 back=2.0, approach=0.05, answer=0.5, heal=0.08, win=1.0, loss=-1.0),
-    "control": dict(BASE, kill=0.5, death=-0.6, point=1.0, score=0.12, lost=-0.12, approach=0.01, answer=0.5, heal=0.1,
+    "control": dict(BASE, kill=0.5, death=-0.6, point=1.5, score=0.2, lost=-0.2, approach=0.01, answer=0.5, heal=0.1,
                     win=1.0, loss=-1.0),
     "royale": dict(BASE, kill=0.6, death=-1.5, win=3.0, pickup=0.1),
     # Уроки с бафами. За сам ящик не платим: он должен окупиться.
@@ -64,7 +64,7 @@ def matches(stage, n, skill="any"):
                [solo(mode="ctf", tanks=8, learners=4, size="medium", secs=180)] * (n // 8) + \
                [own("control", 8, 8, size="medium", secs=180)] * (n // 32) + \
                [own("control", 8, 4, size="medium", secs=180)] * (n // 16) + \
-               [solo(mode="control", tanks=8, learners=4, size="medium", secs=180)] * (n // 16) + \
+               [solo(mode="control", tanks=8, learners=4, size="medium", secs=180)] * (n // 8) + \
                [solo(mode="royale", tanks=10, learners=4, size="large")] * (n // 16)
     if stage == "all":
         return sum((matches(s, n // 4, skill) for s in ("duel", "team", "ctf", "control", "royale")), [])

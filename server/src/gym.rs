@@ -35,10 +35,10 @@ pub struct Setup {
 }
 
 /// Что случилось с танком за шаг; веса наград назначает обучение.
-pub const GAINS: usize = 18;
+pub const GAINS: usize = 19;
 pub const GAIN_NAMES: [&str; GAINS] = [
     "kill", "death", "dealt", "taken", "pickup", "build", "score", "lost", "capture", "flag", "back",
-    "point", "win", "loss", "approach", "shot", "answer", "heal",
+    "point", "win", "loss", "approach", "shot", "answer", "heal", "spin",
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -300,6 +300,7 @@ impl Arena {
                 d(t.tally.shots, b.tally.shots) * (t.class.stats().damage.min(UNIT) as f32 / UNIT as f32),
                 answered as u8 as f32,
                 d(t.tally.healed, b.tally.healed) / UNIT as f32,
+                d(t.tally.spun, b.tally.spun),
             ];
             s.gains.copy_from_slice(&gains);
             *s.done = if over { 2 } else { died as u8 };

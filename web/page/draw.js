@@ -488,13 +488,11 @@ export class Field {
     const old = this.trails.get(t.id) || { x: px, y: py, way: 0, angle: TURN[t.dir] };
     const way = old.way + Math.min(4, Math.abs(px - old.x) + Math.abs(py - old.y));
     const near = (a, b) => ((b - a) % 4 + 6) % 4 - 2; // кратчайший поворот в четвертях круга
-    let angle = TURN[t.dir];
+    let angle = t.pivot ? t.pivot[1] / 4 : TURN[t.dir];
     if (state.slow) {
-      if (t.pivot) {
-        const all = near(angle, TURN[t.pivot[0]]);
-        angle += all * (1 - t.pivot[1] / (4 * Math.abs(all)));
-      }
-      angle = old.angle + near(old.angle, angle) * Math.min(1, state.dt * 30);
+      // Чуть быстрее, чем поворот в игре: рывков нет, и не отстаёт.
+      const left = near(old.angle, angle);
+      angle = old.angle + Math.sign(left) * Math.min(Math.abs(left), state.dt * 9);
     }
     this.trails.set(t.id, { x: px, y: py, way, angle });
     const spin = t.class === 'Assault' && t.idle < 10 ? Math.floor(state.now * 24) % 2 : 0;

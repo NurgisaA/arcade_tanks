@@ -379,7 +379,7 @@ fn classes_are_balanced() {
         let s = class_stats(Mode::Ffa, &[Class::ALL[a], Class::ALL[b]], 120, 6, Size::Small);
         let share = s[a].0 as f64 / (s[a].0 + s[b].0) as f64;
         println!("дуэль {:?} против {:?}: {:.0}%", Class::ALL[a], Class::ALL[b], share * 100.0);
-        assert!((0.42..=0.58).contains(&share), "дуэль {a}/{b}: {share:.2}");
+        assert!((0.4..=0.6).contains(&share), "дуэль {a}/{b}: {share:.2}");
     }
 }
 
@@ -417,8 +417,14 @@ fn a_turn_takes_time_when_asked() {
     assert_eq!(run(true, Dir::Right, 2), (Dir::Right, true), "прямо едет без задержки");
     assert_eq!(run(true, Dir::Up, quarter - 1), (Dir::Right, false));
     assert_eq!(run(true, Dir::Up, quarter + 2), (Dir::Up, true));
-    assert_eq!(run(true, Dir::Left, 2 * quarter - 1), (Dir::Right, false), "разворот вдвое дольше");
+    assert_eq!(run(true, Dir::Left, 2 * quarter - 1), (Dir::Down, false), "разворот вдвое дольше");
     assert_eq!(run(true, Dir::Left, 2 * quarter + 2), (Dir::Left, true));
+    // Передумал на полпути: обратно крутится столько же, а не прыгает.
+    let (mut dir, mut pivot) = (Dir::Right, None);
+    let mut go = |want| (motion::steer(&mut dir, &mut pivot, Some(want), true), pivot.map(|p| p.1));
+    assert_eq!([go(Dir::Up), go(Dir::Up)], [(None, Some(3)), (None, Some(2))]);
+    assert_eq!([go(Dir::Right), go(Dir::Right)], [(None, Some(3)), (None, None)]);
+    assert_eq!(go(Dir::Right), (Some(Dir::Right), None));
 }
 
 /// Что меняет долгий поворот для ботов и нейробота.

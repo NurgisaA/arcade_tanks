@@ -22,7 +22,7 @@ const game = text => {
 // Готовые карты переживают открытие и сохранение без изменений.
 const strip = s => s.split("\n").filter(l => !l.startsWith(";")).join("\n").trim();
 let maps = 0;
-for (const f of readdirSync(join(root, "maps"))) {
+for (const f of readdirSync(join(root, "maps")).filter(f => f.endsWith(".txt"))) {
   const text = readFileSync(join(root, "maps", f), "utf8"), m = parse(text), out = format(m);
   assert.equal(validate(m), null, f);
   assert.equal(game(out), null, f);
